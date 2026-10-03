@@ -1,0 +1,179 @@
+# TherapAI implemented product requirements
+
+Version: prototype baseline, 20 September 2026.
+
+This PRD describes the behavior supported by the current repository. It is deliberately
+source-linked so product and engineering work can be handed over without reconstructing
+requirements from prior chats.
+
+## Product purpose and boundary
+
+TherapAI provides an 18+ English-speaking user with a private desktop space to check in,
+talk by text or voice, review simple patterns, and receive calm non-diagnostic support.
+On-device visible-expression observations may provide uncertainty-labelled context to
+the chat model. TherapAI must never present itself as a licensed clinician, diagnosis,
+medical device, emergency service, or replacement for human support.
+
+## Target user and runtime
+
+- One user profile per Windows account.
+- Average Windows PCs capable of Python 3.13, PySide6, CPU ONNX inference, webcam, and
+  microphone capture.
+- English only and 18+ for the current prototype.
+- Local-first history; cloud sync and mobile clients are future work.
+
+## PR-01: Desktop experience
+
+The application shall open a native dark PySide6/QML dashboard with live conversation,
+daily check-in, insights, environment simulation, and model/privacy pages. Conversation
+is the default workspace; camera and voice controls initialize without a browser UI.
+
+Implementation: `desktop/main.py`, `desktop/controller.py`, `desktop/qml/Main.qml`.
+
+Acceptance: QML loads, the controller is available, navigation is usable, and shutdown
+closes workers, camera/model resources, repository, and declarative objects cleanly.
+
+## PR-02: Conversation and persona
+
+The app shall use the versioned TherapAI persona on every generative request, retain
+recent context, stream complete responses, and initialize a new session once after the
+18+ confirmation. It shall not repeat the initialization instruction or persist it as a
+user message.
+
+Implementation: `providers/prompts.py`, `providers/chat.py`,
+`application/service.py`, `desktop/controller.py`.
+
+Acceptance: one stored greeting, no duplicate optimistic user bubble, bounded
+continuation when a provider stops for length, and atomic storage of final message pairs.
+
+## PR-03: Model selection and secrets
+
+Gemini shall be loaded from an owner-only secrets file, never typed into the desktop UI.
+The current Gemini model may fail over to a second configured Gemini model. Local mode
+shall discover an already-installed Ollama model and otherwise use the explicit bounded
+development responder. The app shall never download Ollama models automatically.
+
+Implementation: `security/secrets.py`, `scripts/configure-local-secrets.ps1`,
+`providers/chat.py`, `desktop/main.py`.
+
+Acceptance: missing/unreadable keys produce an honest status; connection tests do not
+persist messages; secrets are absent from logs, database exports, and repository files.
+
+## PR-04: Safety
+
+Explicit high-risk self-harm language shall bypass ordinary model coaching and show a
+stable real-world support message. Obvious diagnosis/prescription overreach in provider
+output shall be replaced by a bounded response. Safety behavior must not depend on an
+external provider being available.
+
+Implementation: `domain/safety.py`, `application/service.py`, `api/cloud.py`.
+
+Acceptance: deterministic fixtures pass for input routing and output screening.
+
+## PR-05: Local voice conversation
+
+The user shall be able to start/stop a local recording, transcribe English speech with
+faster-whisper, delete the recording, and send the transcript through the same chat path
+as typed text. Starting a recording shall interrupt active TTS to prevent feedback.
+
+Implementation: QML recorder in `desktop/qml/Main.qml`, `desktop/voice.py`, and voice/TTS
+state in `desktop/controller.py`.
+
+Acceptance: missing/empty recordings fail clearly, successful transcripts dispatch once,
+temporary files are deleted on success/failure, and assistant speech is interrupted.
+
+## PR-06: Visible-expression observation
+
+MediaPipe shall locate/align the face, display geometry, and measure frame quality.
+EmotiEff ONNX shall classify the aligned pixel crop and expose valence/arousal only when
+the selected model declares support. Temporal smoothing, hysteresis, quality gates, and
+an `Unknown` result shall prevent unstable or low-quality confident claims.
+
+Implementation: `desktop/emotion.py`, `desktop/camera.py`, `desktop/controller.py`.
+
+Acceptance: unit tests cover geometry, pixel input, dimensional outputs, smoothing,
+switch hysteresis, unknown/quality rejection, and model loading without TensorFlow.
+
+Limitation: Windows shared capture reaches analysis during Teams on the current device,
+but raw shared-preview pixels are not yet consistently visible in QML.
+
+## PR-07: User correction and calibration
+
+The user shall be able to correct or dismiss a stable observation. With explicit opt-in,
+repeated corrections shall adjust local scores within a bounded strength without
+modifying model weights. Disabling calibration shall immediately stop applying it.
+
+Implementation: `desktop/calibration.py`, `domain/models.py`,
+`persistence/sqlite.py`, `desktop/controller.py`.
+
+Acceptance: corrections are profile-scoped/encrypted, unsupported labels are rejected,
+minimum examples are required, and calibration strength is capped.
+
+## PR-08: Local data and privacy
+
+Check-ins, chat content, expression payloads, corrections, and calibration preferences
+shall be encrypted before SQLite storage. Raw media shall not be retained. The user
+shall be able to export readable data and delete all profile data.
+
+Implementation: `security/encryption.py`, `persistence/sqlite.py`,
+`application/service.py`.
+
+Acceptance: plaintext sensitive payloads are absent from database bytes, records are
+profile-scoped, pair writes are atomic, export is complete, and delete-all clears data.
+
+## PR-09: Check-ins, insights, and environment simulation
+
+The user shall be able to save mood, energy, and stress values from 1 to 5 with an
+optional note. The dashboard shall summarize retained check-ins and recent expression
+observations. Room scenes shall remain an explicit UI simulation until a hardware
+adapter and consent model exist.
+
+Implementation: `domain/models.py`, `application/service.py`,
+`persistence/sqlite.py`, `desktop/controller.py`, `desktop/qml/Main.qml`.
+
+## PR-10: Offline evaluation and training gate
+
+The project shall scaffold and validate consent-aware local manifests, run the current
+model in sequence order, and report confusion, stability, unknown, quality, condition,
+CPU, latency, and fine-tuning-readiness measures without leaking image paths. It shall
+never start training automatically.
+
+Implementation: `src/therapai/evaluation/emotion_set.py`, `emotion-evaluation.md`,
+`fine-tuning-readiness.md`.
+
+Acceptance: invalid consent/paths/coverage fail validation, reports omit image paths,
+analyzers close after benchmarking, and the gate requires cross-subject repeatability.
+
+## PR-11: API and Vercel boundary
+
+The local API may expose stateful development contracts. The Vercel entry point shall
+expose only stateless text chat, require a bearer token in Vercel, and keep provider keys
+server-side. It shall never contain desktop dependencies, SQLite history, models, or
+raw media handling.
+
+Implementation: `api/app.py`, `api/cloud.py`, repository `api/index.py`, `vercel.json`.
+
+Acceptance: health/configuration status is honest, authentication is enforced in Vercel,
+payloads are bounded, and provider errors map to unavailable responses.
+
+## Non-functional requirements
+
+- Privacy: local-first storage, encrypted sensitive payloads, no committed secrets/media.
+- Performance: lazy model loading, CPU ONNX threads bounded, no TensorFlow runtime.
+- Reliability: background I/O/model work must not block the Qt UI thread.
+- Maintainability: clear layer ownership, one active model path, source-linked docs.
+- Testability: core behavior must run without GUI interaction or real cloud calls.
+- Accessibility/safety: required professional review remains a release gate.
+
+## Out of scope for this baseline
+
+Teen launch, diagnosis, clinical treatment, medication advice, real smart-home hardware,
+mobile control, cloud history, commercial authentication, multiple users in one Windows
+account, and custom expression-model training.
+
+## Prototype release gate
+
+The prototype is ready for an owner-only demo when all automated checks pass, Gemini and
+local modes show their true status, raw media is not retained, safety fixtures pass, and
+known limitations are disclosed. It is not ready for a public or clinical pilot without
+the reviews and multi-user controls listed in `SAFETY.md` and `DEPLOYMENT.md`.

@@ -1,0 +1,24 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.pytest-tmp*/
+.ruff_cache/
+.pyright/
+.diagnostics/
+.idea/
+.therapai-cache/
+tmp/
+*.log
+*.qmlc
+dist/
+build/
+*.spec
+.env
+.env.*
+!.env.example
+secrets.env
+*.secrets.env
+therapai-data/
+# Local, consented evaluation images and generated reports. Never commit face data.
+evaluation-data/

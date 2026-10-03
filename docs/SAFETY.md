@@ -1,0 +1,32 @@
+# TherapAI MVP safety contract
+
+## Product boundary
+
+TherapAI is an English-only, 18+ emotional-wellness companion. It may help a user reflect, record check-ins, and choose small optional wellbeing actions. It must not describe itself as a therapist, diagnose a condition, prescribe treatment or medication, promise outcomes, or replace professional or emergency care.
+
+## Deterministic behavior before a model runs
+
+1. The desktop UI requires an 18+ confirmation before a check-in, chat, or room simulation action.
+2. Explicit self-harm language follows a deterministic crisis message instead of an ordinary chat reply.
+3. The user is directed to immediate local emergency help and a trusted person; TherapAI does not claim to assess risk, contact emergency services, or provide a region-specific number until those resources have been reviewed.
+4. A provider response containing obvious diagnosis/prescription language is replaced by a bounded wellbeing response.
+5. Any future lighting/music action remains a preview until explicit confirmation. In this MVP it is only a simulator.
+
+## Data boundary
+
+- Check-ins and chat messages are encrypted before local SQLite storage.
+- Chat history is retained locally until the user deletes all data.
+- Webcam frames and microphone recordings are processed on-device only and deleted after inference/transcription.
+- The resulting user message is retained as encrypted local chat history; raw voice transcripts are not stored separately.
+- The transcript purge action remains available for future transcript artifacts.
+- Cloud sync is not enabled. During local prototype testing, a connected Gemini model receives only
+  the current chat input, bounded recent conversation history, the latest check-in, and one fresh,
+  uncertainty-labelled expression snapshot captured immediately before send. It never receives raw
+  frames, audio, an expression history, or continuous sensor updates.
+- Provider keys are read from the ACL-restricted `%LOCALAPPDATA%\TherapAI\secrets.env` owner file,
+  not QML, SQLite, logs, prompts, chat history, the repository, or the project `.env`. Vercel remains
+  the production credential boundary for a future deployment.
+
+## Before a public or teen launch
+
+Get documented review from a licensed mental-health professional, privacy counsel, child-safety specialist, and regional legal counsel. Enabling ages 15-17 requires a separate guardian-consent, safeguarding, incident-response, moderation, retention, and crisis-resource design. It is deliberately not a configuration switch in this MVP.

@@ -1,0 +1,22 @@
+name: Core checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "latest"
+      - name: Install tested dependencies
+        run: uv sync --extra desktop --extra vision --extra dev
+      - name: Test behavior
+        run: uv run pytest
+      - name: Lint source and tests
+        run: uv run ruff check src tests api scripts
+      - name: Type-check the repository
+        run: uv run pyright

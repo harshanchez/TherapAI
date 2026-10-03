@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/index.py": {
+      "runtime": "python3.13",
+      "excludeFiles": "{.venv/**,dist/**,tests/**,evaluation-data/**,docs/artifacts/**,tmp/**,.diagnostics/**}"
+    }
+  }
+}

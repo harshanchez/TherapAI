@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "therapai"
+version = "0.1.0"
+description = "A native desktop emotional-wellness companion."
+readme = "docs/README.md"
+requires-python = ">=3.13,<3.14"
+license = { text = "Proprietary" }
+authors = [{ name = "TherapAI" }]
+dependencies = [
+  "cryptography>=44,<46",
+  "fastapi>=0.115,<1",
+  "keyring>=25,<27",
+  "platformdirs>=4.3,<5",
+  "pydantic>=2.10,<3",
+  "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+desktop = [
+  "PySide6>=6.8,<7",
+  "winrt-runtime>=3.2,<4; platform_system == 'Windows'",
+  "winrt-Windows.Devices.Enumeration>=3.2,<4; platform_system == 'Windows'",
+  "winrt-Windows.Foundation>=3.2,<4; platform_system == 'Windows'",
+  "winrt-Windows.Foundation.Collections>=3.2,<4; platform_system == 'Windows'",
+  "winrt-Windows.Graphics.Imaging>=3.2,<4; platform_system == 'Windows'",
+  "winrt-Windows.Media.Capture>=3.2,<4; platform_system == 'Windows'",
+  "winrt-Windows.Media.Capture.Frames>=3.2,<4; platform_system == 'Windows'",
+  "winrt-Windows.Media.MediaProperties>=3.2,<4; platform_system == 'Windows'",
+  "winrt-Windows.Storage.Streams>=3.2,<4; platform_system == 'Windows'",
+]
+dev = [
+  "httpx>=0.28,<1",
+  "pytest>=8.3,<9",
+  "pyright>=1.1.390,<2",
+  "ruff>=0.9,<1",
+]
+vision = [
+  "numpy>=2,<3",
+  "opencv-python>=4.10,<5",
+  "mediapipe>=0.10.30,<1",
+  "msvc-runtime>=14.44; platform_system == 'Windows'",
+  "emotiefflib>=1,<2",
+]
+voice = ["faster-whisper>=1.1,<2"]
+
+[project.scripts]
+therapai-api = "therapai.api.app:run"
+therapai-desktop = "therapai.desktop.main:run"
+therapai-emotion-eval = "therapai.evaluation.emotion_set:main"
+therapai-media-benchmark = "therapai.evaluation.media_benchmark:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/therapai"]
+
+[tool.hatch.build.targets.wheel.shared-data]
+"src/therapai/desktop/qml" = "therapai/desktop/qml"
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+extend-exclude = [".cursor", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.pyright]
+pythonVersion = "3.13"
+typeCheckingMode = "standard"
+include = ["src", "tests"]
+venvPath = "."
+venv = ".venv"
