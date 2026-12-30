@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from pytest import MonkeyPatch
 
 from therapai.desktop.main import create_desktop_service
 from therapai.providers.chat import (
     CloudProviderNotConfigured,
+    FailoverChatProvider,
     OllamaChatProvider,
     VercelChatGateway,
+    desktop_chat_provider_from_secrets,
 )
 
 
@@ -65,5 +68,32 @@ def test_default_desktop_uses_secret_file_gemini_key_without_vercel(
     monkeypatch.setattr(VercelChatGateway, "from_environment", classmethod(unexpected_cloud_call))
     service, label = create_desktop_service()
 
-    assert label == "Gemini 3.8 Flash · cloud"
+    assert label == "Gemini Helium · cloud"
     service.close()
+
+
+@pytest.mark.parametrize(
+    ("secrets", "expected"),
+    [
+        ("GEMINI_API_KEY=a\n", ["Gemini Helium", "Gemini 3.5 Flash-Lite"]),
+        (
+            "GEMINI_API_KEY=a\nGROQ_API_KEY=b\n",
+            ["Gemini Helium", "GPT-OSS 120B on Groq", "Gemini 3.5 Flash-Lite"],
+        ),
+    ],
+)
+def test_desktop_backup_order(
+    tmp_path: Path, monkeypatch: MonkeyPatch, secrets: str, expected: list[str]
+) -> None:
+    secrets_path = tmp_path / "secrets.env"
+    secrets_path.write_text(secrets, encoding="utf-8")
+    monkeypatch.setenv("THERAPAI_SECRETS_FILE", str(secrets_path))
+
+    provider, _label = desktop_chat_provider_from_secrets()
+
+    assert isinstance(provider, FailoverChatProvider)
+    assert [getattr(item, "label", None) for item in provider.providers] == expected
+    # Someone is waiting, so an overloaded first choice hands over sooner than a backup gives up.
+    assert [getattr(item, "_timeout_seconds", None) for item in provider.providers] == [
+        8, *[12] * (len(expected) - 1)
+    ]

@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 from pathlib import Path
 from time import monotonic
 
 import pytest
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 
-from therapai.application.service import TherapAIService
+from therapai.application.service import GREETINGS, TherapAIService
 from therapai.desktop.camera import SharedCameraView
 from therapai.desktop.controller import DesktopController
-from therapai.desktop.emotion import EmotionAnalyzer
+from therapai.desktop.emotion import EMOTIEFF_MODEL_VERSION, EmotionAnalyzer
+from therapai.desktop.messages import MessageListModel
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import DeterministicWellbeingResponder
 from therapai.security.encryption import TextCipher
@@ -310,10 +312,10 @@ def test_response_source_reports_gemini_and_offline_fallback(tmp_path: Path) -> 
 
     controller._apply_chat_result(
         "Gemini secondary response",
-        "provider_fallback:Gemini quota reached.",
+        "provider_fallback:GPT-OSS 120B on Groq:Gemini quota reached.",
         False,
     )
-    assert controller.last_response_source == "Gemini 3.5 Flash-Lite"
+    assert controller.last_response_source == "GPT-OSS 120B on Groq"
     assert "quota" in controller._status
     controller.close()
     service.close()
@@ -576,7 +578,7 @@ def test_three_confirmed_corrections_activate_personal_calibration(tmp_path: Pat
     controller, service = make_controller(tmp_path)
     metadata = {
         "stable": True,
-        "model_version": "emotieff-test",
+        "model_version": EMOTIEFF_MODEL_VERSION,
         "quality_score": 0.86,
         "quality_reason": "Stable across recent frames.",
         "uncalibrated_label": "happiness",
@@ -602,5 +604,223 @@ def test_three_confirmed_corrections_activate_personal_calibration(tmp_path: Pat
     assert calibrated.examples == 3
     assert calibrated.scores["neutral"] > calibrated.scores["happiness"]
     assert "calibrate 1 raw expression class" in controller._personal_calibration_summary
+    controller.close()
+    service.close()
+
+
+def test_corrections_of_an_earlier_model_do_not_bend_the_current_one(tmp_path: Path) -> None:
+    controller, service = make_controller(tmp_path)
+    metadata = {
+        "stable": True,
+        "model_version": "an-earlier-model",
+        "quality_score": 0.86,
+        "quality_reason": "Stable across recent frames.",
+        "uncalibrated_label": "happiness",
+    }
+    for _ in range(3):
+        controller._apply_emotion_result(
+            "Happiness", 0.60, 16 / 9, {"happiness": 0.60, "neutral": 0.40}, [], [], metadata
+        )
+        controller.correct_expression("Neutral")
+
+    controller.set_personal_calibration_enabled(True)
+
+    scores = {"happiness": 0.60, "neutral": 0.40}
+    assert controller._emotion_analyzer._personal_calibrator.apply(scores).applied is False
+    assert len(service.list_expression_corrections()) == 3
+    controller.close()
+    service.close()
+
+
+def displayed_messages(controller: DesktopController) -> list[tuple[str, str]]:
+    model = controller._message_model
+    return [
+        (
+            model.data(model.index(row), MessageListModel.ROLE),
+            model.data(model.index(row), MessageListModel.CONTENT),
+        )
+        for row in range(model.rowCount())
+    ]
+
+
+def test_chat_shows_pending_message_then_final_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, service = make_controller(tmp_path)
+    monkeypatch.setattr(controller._executor, "submit", lambda *_args: Future())
+    controller._age_confirmed = True
+
+    controller.send_message("  I had a long day  ")
+    assert displayed_messages(controller) == [
+        ("user", "I had a long day"),
+        ("assistant", "Thinking…"),
+    ]
+
+    controller._apply_chat_chunk("That sounds tiring.")
+    controller._apply_chat_result("That sounds tiring.", "", False)
+
+    assert displayed_messages(controller) == [
+        ("user", "I had a long day"),
+        ("assistant", "That sounds tiring."),
+    ]
+    controller.close()
+    service.close()
+
+
+def test_failed_reply_removes_the_unsent_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, service = make_controller(tmp_path)
+    monkeypatch.setattr(controller._executor, "submit", lambda *_args: Future())
+    controller._age_confirmed = True
+    controller.send_message("Hello")
+
+    controller._apply_chat_failure("Cloud chat is unavailable.")
+
+    assert displayed_messages(controller) == []
+    controller.close()
+    service.close()
+
+
+def test_greeting_appears_at_once_without_a_chat_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, service = make_controller(tmp_path)
+
+    def no_requests(*_args: object) -> None:
+        raise AssertionError("Starting the app must not send anything.")
+
+    monkeypatch.setattr(controller._executor, "submit", no_requests)
+
+    controller.set_age_confirmed(True)
+
+    [(role, greeting)] = displayed_messages(controller)
+    assert role == "assistant"
+    assert greeting in GREETINGS
+    assert controller._is_thinking is False
+    assert controller._status == "Ready when you are."
+    controller.close()
+    service.close()
+
+
+def test_deleting_all_data_clears_the_displayed_chat(tmp_path: Path) -> None:
+    controller, service = make_controller(tmp_path)
+    controller._apply_chat_result("Hello", "", False)
+    assert displayed_messages(controller)
+
+    controller.delete_all_data()
+
+    assert displayed_messages(controller) == []
+    controller.close()
+    service.close()
+
+
+def test_recording_starts_loading_the_speech_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, service = make_controller(tmp_path)
+    loads: list[str] = []
+    monkeypatch.setattr(controller._transcriber, "preload", lambda: loads.append("load"))
+
+    controller.set_voice_active(True)
+    controller.set_voice_active(False)
+    controller.close()
+
+    assert loads == ["load"]
+    service.close()
+
+
+class FakeSink(QVideoSink):
+    pass
+
+
+def test_camera_starts_by_itself_once_age_is_confirmed(tmp_path: Path, saved_settings: QSettings) -> None:
+    saved_settings.remove("camera/enabled")
+    saved_settings.sync()
+    controller, service = make_controller(tmp_path)
+    controller._session_initialization_started = True
+    controller.attach_video_sink(FakeSink(controller))
+    assert controller._qt_camera_enabled is False
+
+    controller.set_age_confirmed(True)
+    assert controller._qt_camera_enabled is True
+    controller.close()
+    service.close()
+
+
+def test_turning_the_camera_off_forgets_the_last_reading(tmp_path: Path) -> None:
+    controller, service = make_controller(tmp_path)
+    controller._age_confirmed = True
+    controller.attach_video_sink(FakeSink(controller))
+    controller._emotion_label = "Sadness"
+    controller._emotion_confidence = 0.9
+    controller._emotion_is_stable = True
+    controller._last_emotion_reading_at = monotonic()
+    controller._last_user_correction_at = monotonic()
+    controller._last_user_correction_label = "Sadness"
+    assert controller._wellbeing_context() is not None
+
+    controller.set_camera_enabled(False)
+
+    assert controller._qt_camera_enabled is False
+    assert controller._camera_frame_watchdog.isActive() is False
+    assert controller._wellbeing_context() is None
+    # A result that was still being computed must not bring the reading back.
+    controller._apply_emotion_result("Anger", 0.9, 1.7, {}, [], [], {"stable": True})
+    assert controller._emotion_label == "No reading yet"
+    controller.close()
+    service.close()
+
+
+def test_age_and_camera_choices_are_remembered(tmp_path: Path) -> None:
+    controller, service = make_controller(tmp_path)
+    controller._session_initialization_started = True
+    controller.set_age_confirmed(True)
+    controller.set_camera_enabled(False)
+    controller.close()
+
+    reopened = DesktopController(service)
+    assert reopened._age_confirmed is True
+    assert reopened._camera_enabled is False
+    reopened.close()
+    service.close()
+
+
+def test_returning_user_gets_a_new_conversation_at_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, service = make_controller(tmp_path)
+    started: list[bool] = []
+    monkeypatch.setattr(controller, "_initialize_session", lambda: started.append(True))
+    controller.resume_session()
+    assert started == []
+    controller._age_confirmed = True
+    controller.resume_session()
+    assert started == [True]
+    controller.close()
+    service.close()
+
+
+@pytest.mark.parametrize(
+    ("label", "phrase"),
+    [("Sadness", "Looks sad"), ("neutral", "Looks neutral"), ("Uncertain", "No clear reading")],
+)
+def test_expression_is_described_as_how_it_looks(tmp_path: Path, label: str, phrase: str) -> None:
+    controller, service = make_controller(tmp_path)
+    controller._emotion_label = label
+    assert controller.property("expression_phrase") == phrase
+    controller.close()
+    service.close()
+
+
+def test_lost_camera_view_is_reported_instead_of_waiting_forever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, service = make_controller(tmp_path)
+    controller._age_confirmed = True
+    controller._video_sink = FakeSink(controller)
+    monkeypatch.setattr(controller, "_video_sink_is_usable", lambda: False)
+    controller.retry_camera()
+    assert "could not be shown" in controller._camera_status
     controller.close()
     service.close()

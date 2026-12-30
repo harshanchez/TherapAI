@@ -32,23 +32,22 @@ uv run therapai-desktop
 
 Do not launch the GUI in unattended work. The test suite must remain non-interactive.
 
-Current verification has two non-failing third-party/environment notices: FastAPI's
-test client emits a Starlette deprecation warning about the future `httpx2` transition,
-and this managed editor sandbox cannot inspect pytest's user-temp `pytest-current`
-symlink during interpreter exit. All 78 tests still pass; neither notice is a TherapAI
-runtime failure. Reassess them when updating FastAPI/Starlette or the test environment.
+CI also audits the locked dependencies with `pip-audit`. One Pillow advisory
+(CVE-2026-137940) is ignored there because no fixed release exists and TherapAI does not
+import Pillow; remove the exception once a fix ships. MediaPipe stays on 0.10 until its
+1.x release is verified with a real camera.
 
 ## Owner-only setup
 
 Run `.\scripts\configure-local-secrets.ps1` and enter a Gemini key at the masked
 PowerShell prompt. The script writes `%LOCALAPPDATA%\TherapAI\secrets.env` with a
 current-user-only ACL. Never put the key in chat, source, `.env`, tests, screenshots,
-or logs.
+or logs. To add the optional Groq backup, run the script again with `-Name GROQ_API_KEY`.
 
 Important local locations:
 
 - Database: platform user-data directory, normally under `%LOCALAPPDATA%\TherapAI`.
-- Gemini secret: `%LOCALAPPDATA%\TherapAI\secrets.env`.
+- Gemini and optional Groq secrets: `%LOCALAPPDATA%\TherapAI\secrets.env`.
 - Encryption key: Windows Credential Manager through `keyring`.
 - MediaPipe tasks: TherapAI user cache under `mediapipe/`.
 - EmotiEff model: `%USERPROFILE%\.emotiefflib\`.
@@ -77,7 +76,7 @@ model logic in QML.
 - User and assistant messages are stored as one pair only after a valid final response.
 - Raw camera frames and audio recordings are temporary and never retained.
 - Voice recording interrupts TTS so the assistant does not transcribe itself.
-- Gemini receives only text/history and one fresh uncertainty-labelled expression
+- Gemini, or Groq as its backup, receives only text/history and one fresh uncertainty-labelled expression
   snapshot captured immediately before send.
 - Expression output is a visible-expression estimate, not an internal-state claim.
 - Vercel is stateless and requires authentication when `VERCEL` is set.
@@ -86,7 +85,7 @@ model logic in QML.
 ## Known unresolved issue
 
 The Windows shared camera can deliver frames to the analyzer during a Teams meeting,
-while the custom QML shared preview may show only the landmark overlay on a blank panel.
+while the custom QML shared preview may stay blank (the optional face outline can still draw).
 Do not change camera acquisition until a deterministic test proves whether the fault is
 in `SharedCameraView` registration, object lifetime, update dispatch, or Qt scene-graph
 painting. Preserve the working analysis path while isolating preview rendering.

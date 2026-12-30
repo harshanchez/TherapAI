@@ -3,8 +3,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from therapai.application.service import TherapAIService
+import pytest
+
+from therapai.application.service import GREETINGS, TherapAIService
 from therapai.domain.models import ChatReply
+from therapai.domain.safety import screen_provider_reply
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import DeterministicWellbeingResponder, FailoverChatProvider
 from therapai.security.encryption import TextCipher
@@ -151,7 +154,7 @@ def test_recent_conversation_history_is_forwarded_to_provider(tmp_path: Path) ->
     service.close()
 
 
-def test_streamed_reply_updates_ui_incrementally_then_persists_once(tmp_path: Path) -> None:
+def test_streamed_reply_is_shown_once_complete_then_persisted_once(tmp_path: Path) -> None:
     class StreamingProvider:
         def reply(
             self,
@@ -184,12 +187,47 @@ def test_streamed_reply_updates_ui_incrementally_then_persists_once(tmp_path: Pa
         updates.append,
     )
 
-    assert updates == ["I hear ", "I hear you."]
+    assert updates == ["I hear you."]
     assert reply.content == "I hear you."
     assert [message.content for message in service.list_messages(conversation.id)] == [
         "Can we talk?",
         "I hear you.",
     ]
+    service.close()
+
+
+class OverreachingStreamProvider:
+    def reply(
+        self,
+        user_text: str,
+        context_summary: str | None = None,
+        conversation_history: Sequence[tuple[str, str]] = (),
+    ) -> ChatReply:
+        raise AssertionError("The streaming path should be used.")
+
+    def stream_reply(
+        self,
+        user_text: str,
+        context_summary: str | None = None,
+        conversation_history: Sequence[tuple[str, str]] = (),
+    ):
+        yield "You have "
+        yield "depression."
+
+
+def test_blocked_streamed_reply_is_never_shown(tmp_path: Path) -> None:
+    service = TherapAIService(
+        SQLiteRepository(tmp_path / "history.sqlite3", TextCipher.for_testing()),
+        OverreachingStreamProvider(),
+    )
+    conversation = service.create_conversation()
+    updates: list[str] = []
+
+    reply = service.send_message_stream(conversation.id, "What is wrong?", None, updates.append)
+
+    assert reply.reason == "output_policy"
+    assert updates == [reply.content]
+    assert service.list_messages(conversation.id)[-1].content == reply.content
     service.close()
 
 
@@ -225,39 +263,38 @@ def test_streaming_primary_failure_uses_local_fallback_and_reports_reason(tmp_pa
     service.close()
 
 
-def test_conversation_initialization_stores_only_one_assistant_greeting(tmp_path: Path) -> None:
-    class OpeningProvider:
+def test_greeting_is_built_in_and_stored_once(tmp_path: Path) -> None:
+    class NoProvider:
         def reply(
             self,
             user_text: str,
             context_summary: str | None = None,
             conversation_history: Sequence[tuple[str, str]] = (),
         ) -> ChatReply:
-            assert "Begin this new session" in user_text
-            return ChatReply("Hi, I'm TherapAI. Where would you like to begin?", False)
+            raise AssertionError("The greeting must not use a chat request.")
 
     service = TherapAIService(
         SQLiteRepository(tmp_path / "history.sqlite3", TextCipher.for_testing()),
-        OpeningProvider(),
+        NoProvider(),
     )
     conversation = service.create_conversation()
-    updates: list[str] = []
 
-    reply = service.initialize_conversation(conversation.id, None, updates.append)
+    greeting = service.greet(conversation.id)
 
-    assert reply.content.startswith("Hi, I'm TherapAI")
+    assert greeting in GREETINGS
     messages = service.list_messages(conversation.id)
     assert [(message.role.value, message.content) for message in messages] == [
-        ("assistant", "Hi, I'm TherapAI. Where would you like to begin?")
+        ("assistant", greeting)
     ]
-    assert "Begin this new session" not in service.export_data().__repr__()
-    try:
-        service.initialize_conversation(conversation.id, None, updates.append)
-    except RuntimeError as exc:
-        assert "already" in str(exc)
-    else:
-        raise AssertionError("A conversation must not receive the initialization twice.")
+    with pytest.raises(RuntimeError, match="already"):
+        service.greet(conversation.id)
     service.close()
+
+
+@pytest.mark.parametrize("greeting", GREETINGS)
+def test_every_greeting_passes_the_output_screen(greeting: str) -> None:
+    assert screen_provider_reply(ChatReply(greeting, safety_routed=False)).content == greeting
+    assert greeting.count("?") <= 1
 
 
 def test_expression_observation_is_profile_scoped_encrypted_and_exported(tmp_path: Path) -> None:

@@ -24,11 +24,13 @@ medical device, emergency service, or replacement for human support.
 
 ## PR-01: Desktop experience
 
-The application shall open a native dark PySide6/QML dashboard with live conversation,
-daily check-in, insights, environment simulation, and model/privacy pages. Conversation
-is the default workspace; camera and voice controls initialize without a browser UI.
+The application shall open a native PySide6/QML window with Talk, Check in, History, and
+Settings screens. Talk is the default: the camera fills most of it, with the chat on the
+right and one large talk button. A first screen shall ask for 18+ confirmation and offer the
+camera, switched on unless the user declines. It shall not open before that screen is
+answered, and stays on until the user turns it off. Both answers are remembered.
 
-Implementation: `desktop/main.py`, `desktop/controller.py`, `desktop/qml/Main.qml`.
+Implementation: `desktop/main.py`, `desktop/controller.py`, `desktop/qml/`.
 
 Acceptance: QML loads, the controller is available, navigation is usable, and shutdown
 closes workers, camera/model resources, repository, and declarative objects cleanly.
@@ -36,9 +38,9 @@ closes workers, camera/model resources, repository, and declarative objects clea
 ## PR-02: Conversation and persona
 
 The app shall use the versioned TherapAI persona on every generative request, retain
-recent context, stream complete responses, and initialize a new session once after the
-18+ confirmation. It shall not repeat the initialization instruction or persist it as a
-user message.
+recent context, and show each response only after it is complete and screened. Each launch
+shall open one new session, after the 18+ confirmation, with a built-in greeting that sends
+nothing to a chat provider.
 
 Implementation: `providers/prompts.py`, `providers/chat.py`,
 `application/service.py`, `desktop/controller.py`.
@@ -49,7 +51,8 @@ continuation when a provider stops for length, and atomic storage of final messa
 ## PR-03: Model selection and secrets
 
 Gemini shall be loaded from an owner-only secrets file, never typed into the desktop UI.
-The current Gemini model may fail over to a second configured Gemini model. Local mode
+The current Gemini model may fail over to Groq, when the owner saves a Groq key, and to a
+second Gemini model. The interface shall name the model that answered. Local mode
 shall discover an already-installed Ollama model and otherwise use the explicit bounded
 development responder. The app shall never download Ollama models automatically.
 
@@ -76,7 +79,7 @@ The user shall be able to start/stop a local recording, transcribe English speec
 faster-whisper, delete the recording, and send the transcript through the same chat path
 as typed text. Starting a recording shall interrupt active TTS to prevent feedback.
 
-Implementation: QML recorder in `desktop/qml/Main.qml`, `desktop/voice.py`, and voice/TTS
+Implementation: QML recorder in `desktop/qml/`, `desktop/voice.py`, and voice/TTS
 state in `desktop/controller.py`.
 
 Acceptance: missing/empty recordings fail clearly, successful transcripts dispatch once,
@@ -87,7 +90,8 @@ temporary files are deleted on success/failure, and assistant speech is interrup
 MediaPipe shall locate/align the face, display geometry, and measure frame quality.
 EmotiEff ONNX shall classify the aligned pixel crop and expose valence/arousal only when
 the selected model declares support. Temporal smoothing, hysteresis, quality gates, and
-an `Unknown` result shall prevent unstable or low-quality confident claims.
+an `Unknown` result shall prevent unstable or low-quality confident claims. The app shall
+explain, next to the estimate, how it is made and that it cannot tell how someone feels.
 
 Implementation: `desktop/emotion.py`, `desktop/camera.py`, `desktop/controller.py`.
 
@@ -96,6 +100,15 @@ switch hysteresis, unknown/quality rejection, and model loading without TensorFl
 
 Limitation: Windows shared capture reaches analysis during Teams on the current device,
 but raw shared-preview pixels are not yet consistently visible in QML.
+
+## PR-06a: Mood graph (prototype)
+
+The Talk screen shall show a small graph that combines expression, voice tone and words. It
+shall call the result a guess, show what each source added, point out when sources differ,
+run locally, keep its readings in memory only, hide itself after a crisis message, and be
+possible to switch off.
+
+Implementation: `domain/mood.py`, `desktop/tone.py`, `desktop/mood.py`, `qml/Mood*.qml`.
 
 ## PR-07: User correction and calibration
 
@@ -121,15 +134,15 @@ Implementation: `security/encryption.py`, `persistence/sqlite.py`,
 Acceptance: plaintext sensitive payloads are absent from database bytes, records are
 profile-scoped, pair writes are atomic, export is complete, and delete-all clears data.
 
-## PR-09: Check-ins, insights, and environment simulation
+## PR-09: Check-ins and history
 
 The user shall be able to save mood, energy, and stress values from 1 to 5 with an
-optional note. The dashboard shall summarize retained check-ins and recent expression
-observations. Room scenes shall remain an explicit UI simulation until a hardware
-adapter and consent model exist.
+optional note. The History screen shall summarize retained check-ins and recent expression
+observations. Room or device control shall not appear until a hardware adapter and consent
+model exist.
 
 Implementation: `domain/models.py`, `application/service.py`,
-`persistence/sqlite.py`, `desktop/controller.py`, `desktop/qml/Main.qml`.
+`persistence/sqlite.py`, `desktop/controller.py`, `desktop/qml/`.
 
 ## PR-10: Offline evaluation and training gate
 

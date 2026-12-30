@@ -1,0 +1,138 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Item {
+    id: page
+
+    property bool reduceMotion: false
+    property bool showOutline: false
+    signal reduceMotionChosen(bool on)
+    signal showOutlineChosen(bool on)
+    signal deleteRequested()
+    signal guideRequested()
+
+    component Divider: Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 1
+        color: Theme.divider
+    }
+
+    GlassPanel {
+        anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; bottom: parent.bottom }
+        width: Math.min(800, parent.width)
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 28
+            anchors.leftMargin: 24
+            anchors.rightMargin: 18
+            spacing: 14
+
+            AppText { heading: true; Layout.leftMargin: 4; font.pixelSize: Theme.title; text: "Settings" }
+
+            ScrollView {
+                id: scroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+
+                ColumnLayout {
+                    x: 4 // Room for the focus ring, which the scrolling area would cut off.
+                    width: scroll.availableWidth - 18
+                    spacing: 16
+
+                    AppText { heading: true; Layout.topMargin: 6; font.pixelSize: Theme.section; text: "Chat" }
+                    AppText { text: therapaiController.provider_label }
+                    AppText {
+                        quiet: true
+                        text: "Gemini receives your messages, recent history and one estimate of your visible expression each time you send. It never receives camera pictures or voice recordings. If you add a Groq key, Groq receives the same when Gemini cannot answer. Offline chat sends nothing."
+                    }
+                    RowLayout {
+                        spacing: 12
+                        AppButton { text: "Use Gemini"; onClicked: therapaiController.reload_chat_secrets() }
+                        AppButton { text: "Use offline chat"; onClicked: therapaiController.use_local_mode() }
+                        AppButton {
+                            text: therapaiController.connection_test_running ? "Testing…" : "Test connection"
+                            enabled: !therapaiController.connection_test_running
+                            onClicked: therapaiController.test_chat_connection()
+                        }
+                    }
+                    AppText { quiet: true; text: "Your keys are read from this file. Press Use Gemini after changing it." }
+                    TextEdit {
+                        id: location
+                        Layout.fillWidth: true
+                        Accessible.name: "Key file location"
+                        text: therapaiController.secrets_file_location
+                        color: Theme.ink
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.inkOnAccent
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        font.pixelSize: Theme.caption
+                    }
+                    Divider {}
+
+                    AppText { heading: true; font.pixelSize: Theme.section; text: "Camera" }
+                    SettingSwitch {
+                        text: "Use the camera"
+                        detail: "Pictures are read on this PC and never saved or sent."
+                        checked: therapaiController.camera_enabled
+                        onToggled: therapaiController.set_camera_enabled(checked)
+                    }
+                    AppButton {
+                        objectName: "settingsGuideLink"
+                        kind: "link"
+                        text: "How your expression is read"
+                        onClicked: page.guideRequested()
+                    }
+                    SettingSwitch {
+                        text: "Show the face outline"
+                        detail: "Draws the points used for the expression estimate over the picture."
+                        checked: page.showOutline
+                        onToggled: page.showOutlineChosen(checked)
+                    }
+                    SettingSwitch {
+                        text: "Learn from my corrections"
+                        detail: "After three corrections of the same expression, future estimates adjust to you. This stays on this PC.\n" + therapaiController.personal_calibration_summary
+                        checked: therapaiController.personal_calibration_enabled
+                        onToggled: therapaiController.set_personal_calibration_enabled(checked)
+                    }
+                    Divider {}
+
+                    AppText { heading: true; font.pixelSize: Theme.section; text: "Mood graph" }
+                    SettingSwitch {
+                        objectName: "moodToggle"
+                        text: "Guess my mood"
+                        detail: "Combines your expression, tone of voice and words on this PC. Nothing from the graph is saved or sent."
+                        checked: therapaiController.mood.enabled
+                        onToggled: therapaiController.set_mood_enabled(checked)
+                    }
+                    Divider {}
+
+                    AppText { heading: true; font.pixelSize: Theme.section; text: "Movement" }
+                    SettingSwitch {
+                        objectName: "reduceMotionToggle"
+                        text: "Reduce motion"
+                        detail: "Keeps the valley and the talk button still."
+                        checked: page.reduceMotion
+                        onToggled: page.reduceMotionChosen(checked)
+                    }
+                    Divider {}
+
+                    AppText { heading: true; font.pixelSize: Theme.section; text: "Your data" }
+                    AppText { quiet: true; text: "Check-ins, conversations and expression estimates are encrypted on this PC." }
+                    AppButton {
+                        Layout.bottomMargin: 6
+                        objectName: "deleteDataButton"
+                        kind: "danger"
+                        text: "Delete all my data"
+                        onClicked: page.deleteRequested()
+                    }
+                }
+            }
+            StatusLine { visible: text !== ""; Layout.leftMargin: 4 }
+        }
+    }
+}

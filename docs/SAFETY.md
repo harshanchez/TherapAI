@@ -6,11 +6,11 @@ TherapAI is an English-only, 18+ emotional-wellness companion. It may help a use
 
 ## Deterministic behavior before a model runs
 
-1. The desktop UI requires an 18+ confirmation before a check-in, chat, or room simulation action.
+1. The desktop UI requires an 18+ confirmation before a check-in, chat, or camera use. The first screen explains the camera and lets the user decline it before it opens.
 2. Explicit self-harm language follows a deterministic crisis message instead of an ordinary chat reply.
 3. The user is directed to immediate local emergency help and a trusted person; TherapAI does not claim to assess risk, contact emergency services, or provide a region-specific number until those resources have been reviewed.
-4. A provider response containing obvious diagnosis/prescription language is replaced by a bounded wellbeing response.
-5. Any future lighting/music action remains a preview until explicit confirmation. In this MVP it is only a simulator.
+4. A provider response that asserts a condition, directs a medication change, or contains other obvious diagnosis/prescription language is replaced by a bounded wellbeing response. Conditional or protective wording, such as advice not to stop medication, is left intact.
+5. Any future lighting/music action requires explicit confirmation. None exists in this MVP.
 
 ## Data boundary
 
@@ -18,11 +18,15 @@ TherapAI is an English-only, 18+ emotional-wellness companion. It may help a use
 - Chat history is retained locally until the user deletes all data.
 - Webcam frames and microphone recordings are processed on-device only and deleted after inference/transcription.
 - The resulting user message is retained as encrypted local chat history; raw voice transcripts are not stored separately.
-- The transcript purge action remains available for future transcript artifacts.
 - Cloud sync is not enabled. During local prototype testing, a connected Gemini model receives only
   the current chat input, bounded recent conversation history, the latest check-in, and one fresh,
   uncertainty-labelled expression snapshot captured immediately before send. It never receives raw
   frames, audio, an expression history, or continuous sensor updates.
+- If the owner saves a Groq key, Groq receives that same content, and only when Gemini cannot answer.
+  Deterministic safety checks run before and after either provider.
+- The mood graph combines expression, voice tone and words on this PC. Its readings stay in memory
+  while the app is open and are never saved or sent to a provider. It is always worded as a guess,
+  and it is hidden when a message triggers the crisis response.
 - Provider keys are read from the ACL-restricted `%LOCALAPPDATA%\TherapAI\secrets.env` owner file,
   not QML, SQLite, logs, prompts, chat history, the repository, or the project `.env`. Vercel remains
   the production credential boundary for a future deployment.

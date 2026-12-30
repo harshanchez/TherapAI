@@ -26,8 +26,10 @@ threshold is met, it blends the user's correction distribution into future model
 
 - the initial blend strength is 25%;
 - strength increases gradually with additional corrections;
-- strength is capped at 60%, so the base model always retains influence; and
-- corrections for one source class cannot affect another source class.
+- strength is capped at 60%, so the base model always retains influence;
+- corrections for one source class cannot affect another source class; and
+- corrections made with an earlier expression model stay saved but are not applied, because
+  they describe that model's mistakes.
 
 This is a lightweight score calibration layer. It does not retrain, fine-tune, or alter
 the pretrained model weights. Disabling calibration immediately stops score

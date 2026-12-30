@@ -11,7 +11,7 @@ requires-python = ">=3.13,<3.14"
 license = { text = "Proprietary" }
 authors = [{ name = "TherapAI" }]
 dependencies = [
-  "cryptography>=44,<46",
+  "cryptography>=51,<52",
   "fastapi>=0.115,<1",
   "keyring>=25,<27",
   "platformdirs>=4.3,<5",
@@ -21,7 +21,9 @@ dependencies = [
 
 [project.optional-dependencies]
 desktop = [
-  "PySide6>=6.8,<7",
+  # Not the "PySide6" bundle: it adds the unused WebEngine browser and PDF packages.
+  "PySide6-Essentials>=6.12,<7",
+  "PySide6-Addons>=6.12,<7",
   "winrt-runtime>=3.2,<4; platform_system == 'Windows'",
   "winrt-Windows.Devices.Enumeration>=3.2,<4; platform_system == 'Windows'",
   "winrt-Windows.Foundation>=3.2,<4; platform_system == 'Windows'",
@@ -34,7 +36,7 @@ desktop = [
 ]
 dev = [
   "httpx>=0.28,<1",
-  "pytest>=8.3,<9",
+  "pytest>=9.0.3,<10",
   "pyright>=1.1.390,<2",
   "ruff>=0.9,<1",
 ]
@@ -45,7 +47,11 @@ vision = [
   "msvc-runtime>=14.44; platform_system == 'Windows'",
   "emotiefflib>=1,<2",
 ]
-voice = ["faster-whisper>=1.1,<2"]
+voice = [
+  "faster-whisper>=1.1,<2",
+  # faster-whisper 1.2 opens recordings with an option that PyAV 19 removed.
+  "av>=11,<19",
+]
 
 [project.scripts]
 therapai-api = "therapai.api.app:run"

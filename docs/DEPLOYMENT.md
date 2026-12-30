@@ -16,7 +16,7 @@ The project owner must provide:
 ## Deploy after credentials exist
 
 1. Create the Vercel project from this repository.
-2. In Google AI Studio, create a Gemini API key. Set these encrypted Vercel environment variables: `THERAPAI_CLOUD_PROVIDER_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, `THERAPAI_CLOUD_PROVIDER_KEY=<Gemini key>`, and `THERAPAI_CLOUD_PROVIDER_MODEL=gemini-3.8-flash` (or a deliberately tested replacement model ID).
+2. In Google AI Studio, create a Gemini API key. Set these encrypted Vercel environment variables: `THERAPAI_CLOUD_PROVIDER_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, `THERAPAI_CLOUD_PROVIDER_KEY=<Gemini key>`, and `THERAPAI_CLOUD_PROVIDER_MODEL=gemini-helium` (or a deliberately tested replacement model ID).
 3. Optional: create a Groq API key and set `THERAPAI_CLOUD_FALLBACK_BASE_URL=https://api.groq.com/openai/v1`, `THERAPAI_CLOUD_FALLBACK_KEY=<Groq key>`, and `THERAPAI_CLOUD_FALLBACK_MODEL=openai/gpt-oss-120b`.
 4. Also set a long random `THERAPAI_API_TOKEN` in Vercel. This is required in Vercel deployments and is a temporary development gate, not commercial authentication.
 5. Configure the desktop process with `THERAPAI_CLOUD_API_URL`, `THERAPAI_DESKTOP_CHAT_MODE=cloud`, and the same temporary value as `THERAPAI_DESKTOP_API_TOKEN`; never include model-provider keys. The desktop UI intentionally has no endpoint/token entry field.
@@ -28,7 +28,8 @@ The project owner must provide:
 
 `/v1/cloud-chat/stream` uses server-sent events. It sends a `status` event promptly, then a
 `final` event only after the complete provider response has passed deterministic output safety
-screening. It intentionally does not forward raw provider tokens to the desktop. This keeps the
+screening. If generation fails after the stream has opened, it sends one `error` event with a
+`detail` message instead of `final`. It intentionally does not forward raw provider tokens to the desktop. This keeps the
 existing safety boundary intact, although first visible text still depends on full provider
 generation time. Reducing that delay further requires an approved incremental moderation design,
 not simply forwarding unchecked model output.

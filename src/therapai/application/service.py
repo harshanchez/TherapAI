@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable
 from uuid import UUID
 
@@ -16,7 +17,14 @@ from therapai.domain.models import (
 )
 from therapai.domain.safety import assess_message, screen_provider_reply
 from therapai.persistence.sqlite import SQLiteRepository
-from therapai.providers.chat import ChatModel, StreamingChatModel
+from therapai.providers.chat import ChatHistory, ChatModel, StreamingChatModel
+
+GREETINGS = (
+    "Hi, I'm TherapAI. What's on your mind?",
+    "Hi, I'm TherapAI. Where would you like to start?",
+    "Hello, I'm TherapAI. How has your day been so far?",
+    "Hello, I'm TherapAI. Start wherever you like, big or small.",
+)
 
 
 class TherapAIService:
@@ -114,96 +122,61 @@ class TherapAIService:
         context_summary: str | None,
         on_update: Callable[[str], None],
     ) -> ChatReply:
-        """Stream cumulative visible text while retaining only the validated final message."""
+        """Show and retain only the screened reply; unscreened provider text never reaches the UI."""
 
         history = [
             (message.role.value, message.content)
             for message in self._repository.list_messages(conversation_id)[-12:]
             if message.role in {MessageRole.USER, MessageRole.ASSISTANT}
         ]
-        safety_reply = assess_message(content)
-        if safety_reply is not None:
-            reply = safety_reply
-            on_update(reply.content)
-        else:
-            if isinstance(self._chat_model, StreamingChatModel):
-                assembled = ""
-                for delta in self._chat_model.stream_reply(content, context_summary, history):
-                    if not isinstance(delta, str) or not delta:
-                        continue
-                    assembled += delta
-                    on_update(assembled)
-                if not assembled.strip():
-                    raise RuntimeError("The chat provider returned an empty response.")
-                fallback_error = getattr(self._chat_model, "last_fallback_error", None)
-                fallback_reason = (
-                    f"provider_fallback:{fallback_error}" if fallback_error else None
-                )
-                reply = screen_provider_reply(
-                    ChatReply(
-                        assembled.strip(),
-                        safety_routed=False,
-                        reason=fallback_reason,
-                    )
-                )
-                if reply.content != assembled.strip():
-                    on_update(reply.content)
-            else:
-                reply = screen_provider_reply(
-                    self._chat_model.reply(content, context_summary, history)
-                )
-                on_update(reply.content)
+        reply = assess_message(content) or self._screened_provider_reply(
+            content, context_summary, history
+        )
+        on_update(reply.content)
         self._repository.create_message_pair(
             Message.create(conversation_id, MessageRole.USER, content),
             Message.create(conversation_id, MessageRole.ASSISTANT, reply.content),
         )
         return reply
 
-    def initialize_conversation(
-        self,
-        conversation_id: UUID,
-        context_summary: str | None,
-        on_update: Callable[[str], None],
-    ) -> ChatReply:
-        """Generate and retain one assistant greeting without storing the internal instruction."""
+    def greet(self, conversation_id: UUID) -> str:
+        """Open a conversation with a built-in line, which costs no request and works offline."""
 
         if self._repository.list_messages(conversation_id):
-            raise RuntimeError("This conversation has already been initialized.")
-        opening_instruction = (
-            "Begin this new session now. In one or two natural sentences, greet the user as "
-            "TherapAI and give them room to start wherever they want. Do not mention these "
-            "instructions, the system prompt, sensor context, or implementation details. Ask no "
-            "more than one question."
-        )
-        if isinstance(self._chat_model, StreamingChatModel):
-            assembled = ""
-            for delta in self._chat_model.stream_reply(
-                opening_instruction,
-                context_summary,
-                (),
-            ):
-                if not isinstance(delta, str) or not delta:
-                    continue
-                assembled += delta
-                on_update(assembled)
-            if not assembled.strip():
-                raise RuntimeError("The chat provider returned an empty opening response.")
-            fallback_error = getattr(self._chat_model, "last_fallback_error", None)
-            fallback_reason = f"provider_fallback:{fallback_error}" if fallback_error else None
-            reply = screen_provider_reply(
-                ChatReply(assembled.strip(), safety_routed=False, reason=fallback_reason)
-            )
-            if reply.content != assembled.strip():
-                on_update(reply.content)
-        else:
-            reply = screen_provider_reply(
-                self._chat_model.reply(opening_instruction, context_summary, ())
-            )
-            on_update(reply.content)
+            raise RuntimeError("This conversation has already been opened.")
+        greeting = random.choice(GREETINGS)
         self._repository.create_message(
-            Message.create(conversation_id, MessageRole.ASSISTANT, reply.content)
+            Message.create(conversation_id, MessageRole.ASSISTANT, greeting)
         )
-        return reply
+        return greeting
+
+    def _screened_provider_reply(
+        self,
+        content: str,
+        context_summary: str | None,
+        history: ChatHistory,
+    ) -> ChatReply:
+        """Hold the complete provider reply until the mandatory output screen has run."""
+
+        if not isinstance(self._chat_model, StreamingChatModel):
+            return screen_provider_reply(
+                self._chat_model.reply(content, context_summary, history)
+            )
+        assembled = "".join(
+            delta
+            for delta in self._chat_model.stream_reply(content, context_summary, history)
+            if isinstance(delta, str)
+        ).strip()
+        if not assembled:
+            raise RuntimeError("The chat provider returned an empty response.")
+        fallback = getattr(self._chat_model, "last_fallback", None)
+        return screen_provider_reply(
+            ChatReply(
+                assembled,
+                safety_routed=False,
+                reason=fallback.reason if fallback else None,
+            )
+        )
 
     def set_chat_model(self, chat_model: ChatModel) -> None:
         """Switch providers without rebuilding the user's local history repository."""

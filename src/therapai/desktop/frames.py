@@ -8,6 +8,7 @@ from typing import Any
 def qimage_to_bgr(image: Any) -> Any:
     """Return an owned OpenCV-style BGR array without encoding or filesystem I/O."""
 
+    import cv2  # type: ignore[reportMissingImports]
     import numpy as np  # type: ignore[reportMissingImports]
     from PySide6.QtGui import QImage
 
@@ -25,8 +26,8 @@ def qimage_to_bgr(image: Any) -> Any:
         bytes_per_line,
     )
     rgba = rgba_rows[:, : width * 4].reshape(height, width, 4)
-    # The returned array owns its data and can safely outlive the temporary QImage.
-    return rgba[:, :, [2, 1, 0]].copy()
+    # cvtColor allocates its result, so it can safely outlive the temporary QImage.
+    return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
 
 
 def preview_pixel_metrics(image: Any) -> dict[str, bool | float | int]:

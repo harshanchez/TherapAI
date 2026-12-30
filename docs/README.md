@@ -48,13 +48,20 @@ It writes `GEMINI_API_KEY` to `%LOCALAPPDATA%\TherapAI\secrets.env`, applies an
 owner-only Windows ACL, and never copies the key into this repository. Restart the
 app or use **Reload secrets** after changing it.
 
-Without a key, cloud chat reports that Gemini is not configured. **Use local mode**
+Groq is an optional backup for when Gemini is overloaded or out of quota. Create a free key
+at console.groq.com and save it the same way:
+
+```powershell
+.\scripts\configure-local-secrets.ps1 -Name GROQ_API_KEY
+```
+
+Without a Gemini key, cloud chat reports that Gemini is not configured. **Use local mode**
 explicitly selects an installed Ollama model when available, otherwise the bounded
 built-in development responder. TherapAI never downloads an Ollama model itself.
 
 Each cloud chat turn receives the user text, recent chat history, the latest check-in,
 and at most one fresh uncertainty-labelled expression snapshot captured just before
-send. Raw frames, recordings, and continuous sensor updates are never sent to Gemini.
+send. Raw frames, recordings, and continuous sensor updates are never sent to Gemini or Groq.
 
 ## Data and privacy
 
@@ -71,7 +78,7 @@ send. Raw frames, recordings, and continuous sensor updates are never sent to Ge
 - `src/therapai/domain/`: framework-independent entities and deterministic safety rules.
 - `src/therapai/application/`: use cases coordinating safety, providers, and persistence.
 - `src/therapai/persistence/`: encrypted single-profile SQLite repository.
-- `src/therapai/providers/`: Gemini, Ollama, Vercel gateway, prompts, and fallback adapters.
+- `src/therapai/providers/`: Gemini, Groq, Ollama, Vercel gateway, prompts, and fallback adapters.
 - `src/therapai/desktop/`: PySide6 controller, QML UI, camera, voice, expression analysis,
   and personal calibration.
 - `src/therapai/api/`: local API and stateless Vercel cloud-chat boundary.
@@ -79,7 +86,7 @@ send. Raw frames, recordings, and continuous sensor updates are never sent to Ge
   fine-tuning readiness gate.
 - `api/index.py`: minimal Vercel Python Function entry point.
 - `tests/`: behavior, safety, persistence, provider, desktop, camera, and model tests.
-- `scripts/configure-local-secrets.ps1`: owner-only Gemini secret setup.
+- `scripts/configure-local-secrets.ps1`: owner-only Gemini and Groq secret setup.
 - `scripts/inspect_local_profile.py`: prints non-sensitive local database row counts.
 - `docs/`: all human-facing project documentation.
 - `docs/NATIVE_MIGRATION.md`: ordered Python/QML-to-native media migration and gates.
@@ -88,8 +95,8 @@ send. Raw frames, recordings, and continuous sensor updates are never sent to Ge
 ## Expression-analysis boundary
 
 MediaPipe locates and aligns the face, produces the visible mesh, and measures input
-quality. EmotiEffLib runs the current pixel-based ONNX classifier and optional
-valence/arousal output. Temporal smoothing, hysteresis, quality gates, and `Unknown`
+quality. EmotiEffLib supplies the current pixel-based ONNX classifier
+(`enet_b2_8`, about 31 MB). Temporal smoothing, hysteresis, quality gates, and `Unknown`
 reduce unstable claims. User corrections can calibrate scores locally without changing
 model weights.
 

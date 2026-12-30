@@ -53,6 +53,27 @@ uv run therapai-emotion-eval run evaluation-data/emotion-v1/manifest.csv
 This writes `report.json` beside the manifest. The runtime has one supported expression
 pipeline; the removed Keras landmark model is not a fallback or comparison target.
 
+## Why EfficientNet-B2
+
+Chosen on 31 December 2026 from published scores, not from a TherapAI evaluation. Both
+models come from EmotiEffLib (Apache-2.0). Times were measured on an i5-11260H with two
+threads, for the classifier alone.
+
+| | `enet_b0_8_va_mtl` (before) | `enet_b2_8` (now) |
+| --- | --- | --- |
+| AffectNet, 8 expressions | 61.93% | 63.03% |
+| AffectNet, 7 expressions | 64.94% | 66.29% |
+| VGAF | 66.58% | 70.23% |
+| AFEW | 56.73% | 57.78% |
+| LSD (F1) | 60.94 | 52.06 |
+| Valence and arousal | yes | no |
+| Time per reading | 13 ms | 28 ms |
+| Extra memory | 62 MB | 98 MB |
+
+Not used: DDAMFN++ reports 64.69% on AffectNet but publishes no licence. BEiT-Large and
+local vision-language models are too large for an 8 GB PC. Cloud models would send camera
+pictures off the device.
+
 ## Interpret the report
 
 - `decision_coverage`: frames with a stable class.

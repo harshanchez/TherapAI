@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Generator
 from typing import Annotated, Literal
@@ -19,6 +20,8 @@ from therapai.providers.chat import (
     StreamingChatModel,
     cloud_chat_provider_from_environment,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class CloudHistoryMessage(BaseModel):
@@ -112,7 +115,17 @@ def create_cloud_app(chat_model: ChatModel | None = None) -> FastAPI:
             # dead connection. Generated content remains buffered until the mandatory output
             # safety screen has accepted or replaced the complete reply.
             yield f"event: status\ndata: {json.dumps({'stage': 'generating'})}\n\n"
-            reply = respond(request, consume_stream=True)
+            # The 200 status is already sent, so failures must travel as an event.
+            try:
+                reply = respond(request, consume_stream=True)
+            except HTTPException as exc:
+                yield f"event: error\ndata: {json.dumps({'detail': exc.detail})}\n\n"
+                return
+            except Exception:
+                logger.exception("Unexpected cloud chat stream failure")
+                detail = "TherapAI cloud chat failed unexpectedly."
+                yield f"event: error\ndata: {json.dumps({'detail': detail})}\n\n"
+                return
             yield f"event: final\ndata: {json.dumps(reply.model_dump())}\n\n"
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")

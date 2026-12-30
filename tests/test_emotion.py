@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -8,6 +10,8 @@ import numpy as np
 import pytest
 
 from therapai.desktop.emotion import (
+    EMOTIEFF_MODEL_NAME,
+    EMOTIEFF_MODEL_VERSION,
     EmotionAnalyzer,
     EmotionReading,
     EmotionStabilizer,
@@ -203,6 +207,7 @@ def test_emotieff_receives_rgb_pixels_not_mediapipe_landmarks() -> None:
     model = object.__new__(_OnnxExpressionModel)
     model._session = FakeSession()  # type: ignore[assignment]
     model._input_name = "input"
+    model._input_size = 224
     model._capabilities = ExpressionModelCapabilities(
         "enet_b0_8_va_mtl", valence_index=8, arousal_index=9
     )
@@ -228,6 +233,7 @@ def test_mtl_model_decodes_valence_and_arousal_after_expression_logits() -> None
     model = object.__new__(_OnnxExpressionModel)
     model._session = FakeSession()  # type: ignore[assignment]
     model._input_name = "input"
+    model._input_size = 224
     model._capabilities = ExpressionModelCapabilities(
         "enet_b0_8_va_mtl", valence_index=8, arousal_index=9
     )
@@ -248,6 +254,7 @@ def test_model_without_dimensional_capability_does_not_invent_values() -> None:
     model = object.__new__(_OnnxExpressionModel)
     model._session = FakeSession()  # type: ignore[assignment]
     model._input_name = "input"
+    model._input_size = 224
     model._capabilities = ExpressionModelCapabilities("expression-only")
 
     _scores, valence, arousal = model.predict(
@@ -266,3 +273,55 @@ def test_invalid_dimensional_outputs_are_discarded() -> None:
 
     assert _OnnxExpressionModel._optional_dimension(output, 8) is None
     assert _OnnxExpressionModel._optional_dimension(output, 9) is None
+
+
+def test_mediapipe_import_skips_matplotlib_and_leaves_it_importable() -> None:
+    # A fresh interpreter is required: another test may already have imported either package.
+    script = """
+import sys
+from therapai.desktop.emotion import _import_mediapipe_tasks
+_import_mediapipe_tasks()
+assert not [name for name in sys.modules if name.split(".")[0] == "matplotlib"]
+import matplotlib.pyplot
+assert callable(matplotlib.pyplot.figure)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("size", [224, 260])
+def test_face_is_resized_to_what_the_model_file_asks_for(
+    size: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import onnxruntime
+
+    seen: list[tuple[int, ...]] = []
+
+    class FakeSession:
+        def __init__(self, *_args: object, **_options: object) -> None: ...
+
+        def get_inputs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name="input", shape=["batch_size", 3, size, size])]
+
+        def run(self, _outputs: object, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+            seen.append(inputs["input"].shape)
+            return [np.zeros((1, 8), dtype=np.float32)]
+
+    monkeypatch.setattr(onnxruntime, "InferenceSession", FakeSession)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".emotiefflib").mkdir()
+    (tmp_path / ".emotiefflib" / f"{EMOTIEFF_MODEL_NAME}.onnx").write_bytes(b"model")
+
+    _OnnxExpressionModel(allow_asset_downloads=False).predict(
+        np.zeros((8, 8, 3), dtype=np.uint8), cv2, np
+    )
+
+    assert seen == [(1, 3, size, size)]
+
+
+def test_expression_model_is_the_stronger_one() -> None:
+    assert EMOTIEFF_MODEL_NAME == "enet_b2_8"
+    assert "b2" in EMOTIEFF_MODEL_VERSION

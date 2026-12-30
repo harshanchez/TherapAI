@@ -23,15 +23,27 @@ stateless cloud API, domain safety, and provider code.
   and deletion use cases.
 - `persistence/sqlite.py`: schema migration and encrypted single-profile records.
 - `providers/prompts.py`: versioned TherapAI persona.
-- `providers/chat.py`: provider protocols and Gemini, Ollama, Vercel, failover, and
+- `providers/chat.py`: provider protocols and Gemini, Groq, Ollama, Vercel, failover, and
   deterministic development adapters.
 - `desktop/controller.py`: the UI-facing state machine and worker scheduling.
 - `desktop/camera.py`: optional Windows shared capture plus the QML preview item.
 - `desktop/emotion.py`: MediaPipe geometry, EmotiEff ONNX inference, quality gates,
-  smoothing, hysteresis, unknown state, and valence/arousal.
+  smoothing, hysteresis, and unknown state. Valence/arousal are decoded only for a model
+  that declares them; the current one does not.
+- `domain/mood.py`: rules that combine face, voice and words into one guess, and the in-memory
+  table of readings. No Qt.
+- `desktop/tone.py`: local voice tone and words models, and loudness, pitch and pause measures.
+- `desktop/mood.py`: `MoodTracker`, which runs those models on its own worker and feeds QML.
 - `desktop/calibration.py`: bounded opt-in score calibration from user corrections.
-- `desktop/voice.py`: lazy local faster-whisper transcription.
-- `desktop/qml/Main.qml`: all desktop presentation and Qt media capture declarations.
+- `desktop/voice.py`: lazy local faster-whisper transcription; a cached model is preloaded
+  when recording starts.
+- `desktop/messages.py`: chat list model that reports only the rows that changed.
+- `desktop/system.py`: Windows display preferences that Qt does not report to QML.
+- `desktop/qml/Main.qml`: the window, page switching, and saved interface preferences.
+- `desktop/qml/*Page.qml`: one file per screen. `CameraStage.qml` owns camera capture and
+  preview, `VoiceCapture.qml` owns recording, and `Theme.qml` holds every colour and size.
+- `desktop/qml/world/`: finished images of the valley, talk button, and shadow, drawn by
+  `scripts/render_world.py`. The app only loads them.
 - `api/app.py`: local stateful API used for development contracts.
 - `api/cloud.py`: stateless authenticated cloud-chat proxy used by Vercel.
 - `evaluation/emotion_set.py`: local dataset scaffolding, validation, metrics,
@@ -45,7 +57,8 @@ stateless cloud API, domain safety, and provider code.
    latest check-in as an uncertainty-labelled context summary.
 4. `TherapAIService` runs deterministic input safety, calls the selected chat provider,
    screens the output, and atomically stores the user/assistant pair.
-5. Streaming text updates the UI, but only the validated final response is persisted.
+5. Provider streams are assembled in the service. The UI shows a thinking state until the
+   complete reply passes output screening, then shows and persists only that reply.
 6. Text-to-speech reads the final response; starting a recording interrupts speech to
    avoid recording TherapAI's own output.
 
@@ -74,7 +87,7 @@ stateless cloud API, domain safety, and provider code.
 
 The Vercel SSE endpoint opens with a non-content `generating` status event, consumes the
 provider stream server-side, applies deterministic output screening to the assembled reply,
-and sends one `final` event. This deliberately does not expose unchecked provider tokens.
+and sends one `final` event, or one `error` event if generation fails. This deliberately does not expose unchecked provider tokens.
 The desktop gateway implements the streaming provider protocol so the UI can use the same
 application-service path for direct and Vercel-hosted chat.
 
@@ -89,14 +102,15 @@ and short-lived desktop tokens before cloud persistence is introduced.
 ## Model assets
 
 No model weights belong in the repository. MediaPipe and EmotiEff assets live in user
-caches, and faster-whisper manages its own cache. `allow_asset_downloads=False` makes
+caches, and faster-whisper manages its own cache. The voice tone (about 90 MB, Apache-2.0) and
+words (about 125 MB, MIT) models are pinned to a revision and download to the Hugging Face cache
+the first time they are needed. `allow_asset_downloads=False` makes
 offline evaluation fail explicitly when a cache is incomplete.
 
 ## Extension points
 
 - Add providers behind `ChatModel`/`StreamingChatModel`.
 - Add storage behind the application service rather than from QML.
-- Add hardware/environment controls behind a dedicated adapter; the current room scene
-  is simulation only.
+- Add hardware/environment controls behind a dedicated adapter; none exist today.
 - Fine-tune only after the evaluation gate and human review described in
   `fine-tuning-readiness.md`.

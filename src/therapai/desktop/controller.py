@@ -17,13 +17,17 @@ from PySide6.QtTextToSpeech import QTextToSpeech
 from shiboken6 import isValid
 
 from therapai.application.service import TherapAIService
+from therapai.desktop import system
 from therapai.desktop.calibration import (
     EXPRESSION_LABELS,
     canonical_expression_label,
 )
 from therapai.desktop.camera import SharedCameraView, WindowsSharedCamera
-from therapai.desktop.emotion import EmotionAnalyzer
+from therapai.desktop.emotion import EMOTIEFF_MODEL_VERSION, EmotionAnalyzer
 from therapai.desktop.frames import preview_pixel_metrics, qimage_to_bgr
+from therapai.desktop.messages import MessageListModel
+from therapai.desktop.mood import MoodTracker
+from therapai.desktop.tone import read_samples
 from therapai.desktop.voice import LocalTranscriber
 from therapai.providers.chat import (
     desktop_chat_provider_from_secrets,
@@ -33,6 +37,30 @@ from therapai.providers.chat import (
 from therapai.security.secrets import secrets_file_path
 
 logger = logging.getLogger(__name__)
+
+NO_READING = "No reading yet"
+IDLE_VOICE = "Microphone ready"
+# Check-in answers from 1 to 5, in the words the person chooses and later reads back.
+CHECK_IN_CHOICES = {
+    "mood": ["Very low", "Low", "Okay", "Good", "Very good"],
+    "energy": ["Drained", "Low", "Steady", "Good", "High"],
+    "stress": ["Calm", "Mild", "Some", "High", "Very high"],
+}
+# How a visible expression looks. Never phrased as what the person feels.
+EXPRESSION_PHRASES = {
+    "anger": "Looks angry",
+    "contempt": "Looks contemptuous",
+    "disgust": "Looks disgusted",
+    "fear": "Looks fearful",
+    "happiness": "Looks happy",
+    "neutral": "Looks neutral",
+    "sadness": "Looks sad",
+    "surprise": "Looks surprised",
+}
+
+
+def open_settings() -> QSettings:
+    return QSettings("TherapAI", "TherapAI")
 
 
 class DesktopController(QObject):
@@ -48,6 +76,8 @@ class DesktopController(QObject):
     emotion_failed = Signal(str)
     voice_transcribed = Signal(str)
     voice_failed = Signal(str)
+    # Hands text back to the message box when it could not be sent.
+    message_returned = Signal(str)
     camera_restart_requested = Signal()
 
     def __init__(
@@ -57,19 +87,26 @@ class DesktopController(QObject):
     ) -> None:
         super().__init__()
         self._service = service
-        self._age_confirmed = False
+        self._settings = open_settings()
+        self._age_confirmed = bool(self._settings.value("profile/age_confirmed", False, type=bool))
+        # On unless the person has turned it off. It never opens before the first screen.
+        self._camera_enabled = bool(self._settings.value("camera/enabled", True, type=bool))
         self._conversation_id: UUID | None = None
+        # Completed messages shown in this session. The encrypted copy lives in the repository.
+        self._history: list[tuple[str, str]] = []
+        self._message_model = MessageListModel()
         self._pending_message = ""
         self._streaming_reply = ""
-        self._opening_in_progress = False
         self._session_initialization_started = False
         self._is_thinking = False
+        self._discard_next_reply = False
+        self._unfinished_recordings: set[Path] = set()
         self._provider_label = provider_label or "Offline companion · built-in"
         self._last_response_source = "No response yet"
         self._connection_test_running = False
-        self._status = "Camera preview and voice controls are ready. Confirm 18+ to send a message."
-        self._voice_status = "Microphone ready · click to record"
-        self._emotion_label = "No reading yet"
+        self._status = "Ready when you are."
+        self._voice_status = IDLE_VOICE
+        self._emotion_label = NO_READING
         self._emotion_confidence = 0.0
         self._emotion_status = "Current expression results will appear here."
         self._emotion_is_stable = False
@@ -91,14 +128,12 @@ class DesktopController(QObject):
         self._landmark_overlay: list[dict[str, float | str]] = []
         self._landmark_connections: list[dict[str, float | str]] = []
         self._emotion_frame_aspect = 16 / 9
-        self._room_scene = "No simulated room action selected."
         self._emotion_history_summary = self._format_emotion_history()
-        self._settings = QSettings("TherapAI", "TherapAI")
         self._camera_devices: list[dict[str, str]] = []
         self._selected_camera_id = str(self._settings.value("camera/device_id", ""))
         self._selected_camera_name = str(self._settings.value("camera/device_name", ""))
-        self._camera_mode = "initializing"
-        self._camera_status = "Preparing Windows shared camera access…"
+        self._camera_mode = "initializing" if self._camera_enabled else "off"
+        self._camera_status = "Opening the camera…" if self._camera_enabled else "Camera is off."
         requested_preview_backend = os.getenv(
             "THERAPAI_SHARED_PREVIEW_BACKEND", "video_sink"
         ).strip().casefold()
@@ -123,6 +158,7 @@ class DesktopController(QObject):
         self._emotion_analyzer = EmotionAnalyzer()
         self._refresh_personal_calibration()
         self._transcriber = LocalTranscriber()
+        self._mood = MoodTracker(bool(self._settings.value("mood/enabled", True, type=bool)), self)
         speech_engines = QTextToSpeech.availableEngines()
         speech_engine = next(
             (name for name in ("sapi", "winrt") if name in speech_engines),
@@ -159,6 +195,8 @@ class DesktopController(QObject):
         self._secrets_watch_timer.timeout.connect(self._reload_secrets_if_changed)
         self._secrets_watch_timer.start()
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="therapai-local")
+        # One worker keeps speech-model loading and transcription in order and off chat's pool.
+        self._voice_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="therapai-voice")
         self.chat_completed.connect(self._apply_chat_result)
         self.chat_chunk.connect(self._apply_chat_chunk)
         self.chat_failed.connect(self._apply_chat_failure)
@@ -172,6 +210,31 @@ class DesktopController(QObject):
     @Property(bool, notify=state_changed)
     def age_confirmed(self) -> bool:
         return self._age_confirmed
+
+    @Property(QObject, constant=True)
+    def mood(self) -> MoodTracker:
+        return self._mood
+
+    @Slot(bool)
+    def set_mood_enabled(self, enabled: bool) -> None:
+        self._settings.setValue("mood/enabled", enabled)
+        self._mood.set_enabled(enabled)
+
+    @Property(bool, notify=state_changed)
+    def camera_enabled(self) -> bool:
+        return self._camera_enabled
+
+    @Property(str, notify=state_changed)
+    def expression_phrase(self) -> str:
+        return EXPRESSION_PHRASES.get(self._emotion_label.casefold(), "No clear reading")
+
+    @Property(bool, notify=state_changed)
+    def voice_is_idle(self) -> bool:
+        return self._voice_status == IDLE_VOICE
+
+    @Property(dict, constant=True)
+    def check_in_choices(self) -> dict[str, list[str]]:
+        return CHECK_IN_CHOICES
 
     @Property(str, notify=state_changed)
     def status(self) -> str:
@@ -313,6 +376,10 @@ class DesktopController(QObject):
             "Surprise",
         ]
 
+    @Property(bool, constant=True)
+    def system_reduces_motion(self) -> bool:
+        return system.reduces_motion()
+
     @Property(bool, notify=state_changed)
     def personal_calibration_enabled(self) -> bool:
         return self._personal_calibration_enabled
@@ -321,40 +388,16 @@ class DesktopController(QObject):
     def personal_calibration_summary(self) -> str:
         return self._personal_calibration_summary
 
-    @Property(str, notify=state_changed)
-    def room_scene(self) -> str:
-        return self._room_scene
+    @Property(QObject, constant=True)
+    def conversation_model(self) -> MessageListModel:
+        return self._message_model
 
-    @Property(list, notify=state_changed)
-    def conversation_messages(self) -> list[dict[str, str]]:
-        messages: list[dict[str, str]] = []
-        if self._conversation_id is not None:
-            messages = [
-                {"role": item.role.value, "content": item.content}
-                for item in self._service.list_messages(self._conversation_id)
-            ]
-        if self._pending_message and (
-            not messages
-            or messages[-1]["role"] != "user"
-            or messages[-1]["content"] != self._pending_message
-        ):
-            messages.append({"role": "user", "content": self._pending_message})
+    def _refresh_messages(self) -> None:
+        messages = list(self._history)
         if self._pending_message:
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": self._streaming_reply or "Thinking…",
-                }
-            )
-        elif self._opening_in_progress:
-            opening_content = self._streaming_reply or "Initializing TherapAI…"
-            if (
-                not messages
-                or messages[-1]["role"] != "assistant"
-                or messages[-1]["content"] != opening_content
-            ):
-                messages.append({"role": "assistant", "content": opening_content})
-        return messages
+            messages.append(("user", self._pending_message))
+            messages.append(("assistant", self._streaming_reply or "Thinking…"))
+        self._message_model.sync(messages)
 
     @Property(str, notify=state_changed)
     def check_in_summary(self) -> str:
@@ -363,7 +406,14 @@ class DesktopController(QObject):
             return "No check-ins yet. Your first one stays on this PC."
         return "\n".join(
             f"{item.created_at.astimezone().strftime('%d %b %H:%M')}  "
-            f"Mood {item.mood}/5  Energy {item.energy}/5  Stress {item.stress}/5"
+            + ", ".join(
+                f"{name} {CHECK_IN_CHOICES[name.casefold()][value - 1].casefold()}"
+                for name, value in (
+                    ("Mood", item.mood),
+                    ("Energy", item.energy),
+                    ("Stress", item.stress),
+                )
+            )
             for item in items
         )
 
@@ -371,31 +421,39 @@ class DesktopController(QObject):
     def set_age_confirmed(self, confirmed: bool) -> None:
         was_confirmed = self._age_confirmed
         self._age_confirmed = confirmed
+        self._settings.setValue("profile/age_confirmed", confirmed)
         self._status = (
-            "You can now use chat. Local emotion analysis runs only on temporary camera frames."
+            "Ready when you are."
             if confirmed
             else "Confirm that you are 18+ to send messages or save check-ins."
         )
         self.state_changed.emit()
-        if confirmed and not was_confirmed and not self._session_initialization_started:
+        if confirmed and not was_confirmed:
+            self._start_camera_if_allowed()
+            self.resume_session()
+
+    @Slot()
+    def clear_status(self) -> None:
+        """Forget the last message when another page opens, unless a reply is on its way."""
+
+        if not self._is_thinking and self._status:
+            self._status = ""
+            self.state_changed.emit()
+
+    @Slot()
+    def resume_session(self) -> None:
+        """Open a conversation once per launch, for someone who has confirmed their age."""
+
+        if self._age_confirmed and not self._session_initialization_started:
             self._initialize_session()
 
     def _initialize_session(self) -> None:
         self._session_initialization_started = True
         if self._conversation_id is None:
             self._conversation_id = self._service.create_conversation("TherapAI session").id
-        self._opening_in_progress = True
-        self._streaming_reply = ""
-        self._is_thinking = True
-        self._status = "Initializing your conversation…"
+        self._history.append(("assistant", self._service.greet(self._conversation_id)))
+        self._refresh_messages()
         self.state_changed.emit()
-        future = self._executor.submit(
-            self._service.initialize_conversation,
-            self._conversation_id,
-            None,
-            self.chat_chunk.emit,
-        )
-        future.add_done_callback(self._handle_chat_future)
 
     @Slot()
     def reload_chat_secrets(self) -> None:
@@ -474,30 +532,43 @@ class DesktopController(QObject):
     def _eligible(self) -> bool:
         if self._age_confirmed:
             return True
-        self._status = "TherapAI's first commercial MVP is limited to people aged 18 or over."
+        self._status = "Confirm that you are 18+ to send messages or save check-ins."
         self.state_changed.emit()
         return False
 
-    @Slot(int, int, int, str)
-    def save_check_in(self, mood: int, energy: int, stress: int, note: str) -> None:
-        if not self._eligible():
-            return
-        self._service.create_check_in(mood, energy, stress, note)
-        self._status = "Check-in saved locally."
-        self.state_changed.emit()
+    @Slot(int, int, int, str, result=bool)
+    def save_check_in(self, mood: int, energy: int, stress: int, note: str) -> bool:
+        """Save the answers, or return False so the page keeps them. 0 means not answered."""
 
-    @Slot(str)
-    def send_message(self, content: str) -> None:
+        if not self._eligible():
+            return False
+        answers = {"mood": mood, "energy": energy, "stress": stress}
+        missing = [name for name, value in answers.items() if not 1 <= value <= 5]
+        if missing:
+            self._status = f"Choose an answer for {' and '.join(missing)} first."
+            self.state_changed.emit()
+            return False
+        self._service.create_check_in(mood, energy, stress, note)
+        self._status = "Check-in saved on this PC."
+        self.state_changed.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def send_message(self, content: str) -> bool:
+        """Start sending, or return False so the caller keeps the text."""
+
         if not self._eligible() or not content.strip() or self._is_thinking:
-            return
+            return False
         self._interrupt_speech()
+        self._mood.said(content)
         if self._conversation_id is None:
             self._conversation_id = self._service.create_conversation().id
         wellbeing_context = self._wellbeing_context()
         self._pending_message = content.strip()
         self._streaming_reply = ""
         self._is_thinking = True
-        self._status = "Connecting to TherapAI…"
+        self._status = "TherapAI is thinking…"
+        self._refresh_messages()
         self.state_changed.emit()
         future = self._executor.submit(
             self._service.send_message_stream,
@@ -507,6 +578,7 @@ class DesktopController(QObject):
             self.chat_chunk.emit,
         )
         future.add_done_callback(self._handle_chat_future)
+        return True
 
     def _wellbeing_context(self) -> str | None:
         """Build bounded, user-correctable context for the next model turn."""
@@ -568,10 +640,11 @@ class DesktopController(QObject):
 
     @Slot(str)
     def _apply_chat_chunk(self, cumulative_content: str) -> None:
-        if not self._is_thinking:
+        if not self._is_thinking or self._discard_next_reply:
             return
         self._streaming_reply = cumulative_content
         self._status = "TherapAI is responding…"
+        self._refresh_messages()
         self.state_changed.emit()
 
     def _handle_chat_future(self, future: Future[Any]) -> None:
@@ -586,31 +659,29 @@ class DesktopController(QObject):
 
     @Slot(str, str, bool)
     def _apply_chat_result(self, content: str, reason: str, safety_routed: bool) -> None:
+        if self._drop_reply_to_deleted_chat():
+            return
+        if self._pending_message:
+            self._history.append(("user", self._pending_message))
+        self._history.append(("assistant", content))
         self._pending_message = ""
         self._streaming_reply = ""
-        self._opening_in_progress = False
+        self._refresh_messages()
         self._is_thinking = False
         if safety_routed:
             self._last_response_source = "TherapAI safety route"
             self._status = "Support message shown. Consider reaching someone you trust now."
         elif reason.startswith("provider_fallback:"):
-            provider_error = reason.partition(":")[2]
-            if self._provider_label.startswith("Gemini"):
-                self._last_response_source = "Gemini 3.5 Flash-Lite"
-                self._status = (
-                    f"Primary Gemini request failed ({provider_error}) "
-                    "Gemini 3.5 Flash-Lite answered instead."
-                )
-            else:
-                self._last_response_source = "Offline fallback"
-                self._status = f"{provider_error} An offline response was used instead."
+            _, answered_by, provider_error = reason.split(":", 2)
+            self._last_response_source = answered_by
+            self._status = f"{answered_by} answered instead. {provider_error}"
         else:
             self._last_response_source = (
                 self._provider_label.partition(" ·")[0]
                 if self._provider_label.startswith("Gemini")
                 else self._provider_label
             )
-            self._status = "Response received and retained locally on this PC."
+            self._status = f"Answered by {self._last_response_source}. Saved on this PC."
         if self._speak_next_reply:
             self._speak_next_reply = False
             self._speaking_reply = True
@@ -618,11 +689,28 @@ class DesktopController(QObject):
             self._speech.say(content)
         self.state_changed.emit()
 
+    def _drop_reply_to_deleted_chat(self) -> bool:
+        """Finish the request that was running when its conversation was deleted."""
+
+        if not self._discard_next_reply:
+            return False
+        self._discard_next_reply = False
+        self._is_thinking = False
+        self._speak_next_reply = False
+        self._streaming_reply = ""
+        self._refresh_messages()
+        self.state_changed.emit()
+        return True
+
     @Slot(str)
     def _apply_chat_failure(self, message: str) -> None:
+        if self._drop_reply_to_deleted_chat():
+            return
+        if self._pending_message:
+            self.message_returned.emit(self._pending_message)
         self._pending_message = ""
         self._streaming_reply = ""
-        self._opening_in_progress = False
+        self._refresh_messages()
         self._is_thinking = False
         self._speak_next_reply = False
         self._status = f"Chat connection failed: {message}"
@@ -671,9 +759,62 @@ class DesktopController(QObject):
         sink.videoFrameChanged.connect(self._on_video_frame)
         sink.destroyed.connect(self._on_video_sink_destroyed)
         self._video_sink_destroy_signal = sink
-        self._start_preferred_camera()
-        self._camera_frame_watchdog.start()
+        self._start_camera_if_allowed()
         self.state_changed.emit()
+
+    def _start_camera_if_allowed(self) -> None:
+        if not self._camera_enabled or not self._age_confirmed:
+            return
+        if self._video_sink_is_usable():
+            self._start_preferred_camera()
+            self._camera_frame_watchdog.start()
+        elif self._video_sink is not None:
+            self.camera_bridge_failed()
+
+    @Slot(bool)
+    def set_camera_enabled(self, enabled: bool) -> None:
+        """Turn the camera on or off and remember the choice."""
+
+        self._camera_enabled = enabled
+        self._settings.setValue("camera/enabled", enabled)
+        if enabled:
+            self._camera_status = "Opening the camera…"
+            self._camera_recovery_attempts = 0
+            self._start_camera_if_allowed()
+            self.state_changed.emit()
+            return
+        self._camera_frame_watchdog.stop()
+        self._model_result_watchdog.stop()
+        self._shared_camera_retry_timer.stop()
+        self._shared_camera.stop()
+        self._shared_camera_generation = -1  # Frames still on their way are ignored.
+        self._qt_camera_enabled = False
+        self._camera_mode = "off"
+        self._camera_live = False
+        self._camera_frame_seen = False
+        self._camera_status = "Camera is off."
+        self._forget_expression()
+        self.state_changed.emit()
+
+    def _forget_expression(self) -> None:
+        """Drop the current reading so it is neither shown nor sent with a message."""
+
+        self._emotion_label = NO_READING
+        self._emotion_confidence = 0.0
+        self._emotion_is_stable = False
+        self._emotion_status = "Current expression results will appear here."
+        self._mood.forget_face()
+        self._emotion_valence = None
+        self._emotion_arousal = None
+        self._emotion_dimensions_supported = False
+        self._emotion_can_correct = False
+        self._emotion_feedback_status = ""
+        self._current_emotion_observation_id = None
+        self._last_emotion_reading_at = 0.0
+        self._last_user_correction_label = ""
+        self._last_user_correction_at = 0.0
+        self._landmark_overlay = []
+        self._landmark_connections = []
 
     def _start_preferred_camera(self) -> None:
         """Use the normal Qt path first; shared capture is only a contention fallback."""
@@ -926,12 +1067,14 @@ class DesktopController(QObject):
         self._settings.setValue("camera/device_id", self._selected_camera_id)
         self._settings.setValue("camera/device_name", self._selected_camera_name)
         self._camera_recovery_attempts = 0
-        self._start_preferred_camera()
+        self._start_camera_if_allowed()
+        self.state_changed.emit()
 
     @Slot()
     def retry_camera(self) -> None:
         self._camera_recovery_attempts = 0
-        self._start_preferred_camera()
+        self._start_camera_if_allowed()
+        self.state_changed.emit()
 
     @Slot(str)
     def report_qt_camera_error(self, message: str) -> None:
@@ -961,12 +1104,12 @@ class DesktopController(QObject):
 
     def _on_video_frame(self, frame: Any) -> None:
         now = monotonic()
-        if not frame.isValid():
+        if not self._camera_enabled or not frame.isValid():
             return
         self._note_camera_frame()
         if self._is_thinking or self._emotion_busy or now < self._next_emotion_frame_at:
             return
-        if self._emotion_label == "No reading yet":
+        if self._emotion_label == NO_READING:
             self._model_result_watchdog.start()
         # A short rolling window needs several recent frames, while the busy guard prevents
         # inference from backing up on slower CPUs.
@@ -991,6 +1134,10 @@ class DesktopController(QObject):
 
     @Slot()
     def camera_bridge_failed(self) -> None:
+        logger.warning("The camera view is missing, so the camera was not opened")
+        self._camera_status = (
+            "The camera picture could not be shown. Close TherapAI and open it again."
+        )
         self._emotion_status = "The local camera-analysis connection is unavailable."
         self.state_changed.emit()
 
@@ -1024,7 +1171,7 @@ class DesktopController(QObject):
 
     @Slot()
     def _model_result_timed_out(self) -> None:
-        if self._emotion_label != "No reading yet":
+        if self._emotion_label != NO_READING:
             return
         self._emotion_status = "A camera frame arrived, but the local model returned no result."
         self.state_changed.emit()
@@ -1102,6 +1249,8 @@ class DesktopController(QObject):
         connections: list[Any],
         metadata: dict[str, Any],
     ) -> None:
+        if not self._camera_enabled:
+            return
         self._emotion_label = label
         self._emotion_user_corrected = False
         self._emotion_can_correct = False
@@ -1133,6 +1282,9 @@ class DesktopController(QObject):
             if self._emotion_dimensions_supported and isinstance(arousal, int | float)
             else None
         )
+        if confidence > 0 and scores:
+            # The graph follows every usable picture, so it moves before a label settles.
+            self._mood.face(scores)
         quality_reason = str(metadata.get("quality_reason", "No stable reading yet."))
         is_abstention = label.casefold() in {
             "unknown",
@@ -1213,6 +1365,8 @@ class DesktopController(QObject):
 
     @Slot(str)
     def _apply_emotion_failure(self, message: str) -> None:
+        if not self._camera_enabled:
+            return
         self._model_result_watchdog.stop()
         self._landmark_overlay = []
         self._landmark_connections = []
@@ -1228,7 +1382,12 @@ class DesktopController(QObject):
         self.state_changed.emit()
 
     def _refresh_personal_calibration(self) -> None:
-        corrections = self._service.list_expression_corrections()
+        # A correction describes one model's mistakes, so it says nothing about another model.
+        corrections = [
+            item
+            for item in self._service.list_expression_corrections()
+            if item.model_version == EMOTIEFF_MODEL_VERSION
+        ]
         examples = [
             (item.source_label, item.corrected_label)
             for item in corrections
@@ -1361,13 +1520,40 @@ class DesktopController(QObject):
 
         if audio_path.startswith("file:"):
             audio_path = QUrl(audio_path).toLocalFile()
-        if not self._eligible() or not audio_path.strip():
+        if not audio_path.strip():
+            return
+        if not self._eligible():
+            self.discard_recording(audio_path)
             return
         self._voice_status = "Transcribing on this PC…"
         self._status = "Turning your voice into a message locally…"
         self.state_changed.emit()
-        future = self._executor.submit(self._transcriber.transcribe, audio_path)
+        future = self._voice_executor.submit(self._transcriber.transcribe, audio_path)
         future.add_done_callback(lambda result: self._handle_voice_future(result, audio_path))
+
+    @Slot(str)
+    def recording_started(self, audio_path: str) -> None:
+        """Remember the file so it is deleted even if the app closes before it is sent."""
+
+        self._unfinished_recordings.add(Path(audio_path))
+
+    @Slot(str)
+    def discard_recording(self, audio_path: str) -> None:
+        recording = Path(audio_path)
+        if not self._delete_recording(recording):
+            # The recorder can need a moment to let go of the file.
+            QTimer.singleShot(1_000, lambda: self._delete_recording(recording))
+
+    def _delete_recording(self, recording: Path) -> bool:
+        """Delete one recording, or remember it so closing the app tries again."""
+
+        try:
+            recording.unlink(missing_ok=True)
+        except OSError:
+            self._unfinished_recordings.add(recording)
+            return False
+        self._unfinished_recordings.discard(recording)
+        return True
 
     @Slot(str)
     def voice_recording_error(self, message: str) -> None:
@@ -1382,18 +1568,30 @@ class DesktopController(QObject):
             self.voice_failed.emit(str(exc))
         else:
             self.voice_transcribed.emit(transcript)
+            self._listen_for_tone(audio_path)
         finally:
-            try:
-                Path(audio_path).unlink(missing_ok=True)
-            except OSError:
-                pass
+            self._delete_recording(Path(audio_path))
+
+    def _listen_for_tone(self, audio_path: str) -> None:
+        """Copy the recording into memory for the tone reading, before its file is deleted."""
+
+        if not self._mood.enabled:
+            return
+        try:
+            self._mood.heard(read_samples(audio_path))
+        except Exception:
+            logger.warning("The recording could not be read for tone.")
 
     @Slot(str)
     def _apply_voice_transcript(self, transcript: str) -> None:
+        if not self.send_message(transcript):
+            self._voice_status = "Your words are in the message box, ready to send."
+            self.message_returned.emit(transcript)
+            self.state_changed.emit()
+            return
         self._voice_status = f'Heard: “{transcript}” · sending to TherapAI'
         self._speak_next_reply = True
         self.state_changed.emit()
-        self.send_message(transcript)
 
     def _on_speech_state_changed(self, state: QTextToSpeech.State) -> None:
         if state is QTextToSpeech.State.Speaking:
@@ -1403,7 +1601,7 @@ class DesktopController(QObject):
             self._voice_status = f"Spoken reply unavailable: {self._speech.errorString()}"
         elif state is QTextToSpeech.State.Ready and self._speaking_reply:
             self._speaking_reply = False
-            self._voice_status = "Microphone ready · click to record"
+            self._voice_status = IDLE_VOICE
         self.state_changed.emit()
 
     def _interrupt_speech(self, *, clear_pending_reply: bool = False) -> None:
@@ -1426,34 +1624,25 @@ class DesktopController(QObject):
             # This runs synchronously before QML starts the recorder, preventing the assistant's
             # own speaker output from becoming part of the user's next voice message.
             self._interrupt_speech(clear_pending_reply=True)
+            # Load the speech model while the user is talking instead of after they finish.
+            self._voice_executor.submit(self._transcriber.preload)
+            self._mood.prepare_voice()
         self._voice_status = (
-            "Recording locally · release to send"
+            "Recording locally · press again to send"
             if active
-            else "Microphone ready · click to record"
+            else IDLE_VOICE
         )
-        self.state_changed.emit()
-
-    @Slot(str)
-    def preview_room_scene(self, scene: str) -> None:
-        if not self._eligible():
-            return
-        self._room_scene = (
-            f"Previewing {scene}. This is a local simulator; no home device was changed."
-        )
-        self._status = "Room action previewed. Confirmed real-device control is a later feature."
-        self.state_changed.emit()
-
-    @Slot()
-    def purge_transcripts(self) -> None:
-        self._service.purge_transcripts()
-        self._status = "No voice transcripts exist yet. Future transcripts can be purged here."
         self.state_changed.emit()
 
     @Slot()
     def delete_all_data(self) -> None:
         self._service.delete_all()
+        self._mood.delete()
+        self._discard_next_reply = self._is_thinking
         self._conversation_id = None
+        self._history.clear()
         self._pending_message = ""
+        self._refresh_messages()
         self._personal_calibration_enabled = False
         self._refresh_personal_calibration()
         self._emotion_can_correct = False
@@ -1473,5 +1662,9 @@ class DesktopController(QObject):
         self.attach_video_sink(None)
         self._shared_camera.close()
         self._speech.stop()
+        self._voice_executor.shutdown(wait=True, cancel_futures=True)
+        self._mood.close()
         self._executor.shutdown(wait=True, cancel_futures=True)
+        for recording in list(self._unfinished_recordings):
+            self._delete_recording(recording)
         self._emotion_analyzer.close()

@@ -6,6 +6,8 @@ import json
 import logging
 import os
 from collections.abc import Generator, Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from http.client import HTTPException
 from time import sleep
 from typing import Never, Protocol, runtime_checkable
 from urllib.error import HTTPError, URLError
@@ -18,8 +20,19 @@ from therapai.security.secrets import load_local_secrets
 
 ChatHistory = Sequence[tuple[str, str]]
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+GEMINI_DEFAULT_MODEL = "gemini-helium"
 GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+GROQ_OPENAI_BASE_URL = "https://api.groq.com/openai/v1"
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
+MODEL_LABELS = {
+    "gemini-helium": "Gemini Helium",
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+    "openai/gpt-oss-120b": "GPT-OSS 120B on Groq",
+}
+# Groq's edge refuses Python's default "Python-urllib" client name with HTTP 403.
+CLIENT_NAME = "TherapAI/1.0"
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +60,8 @@ class StreamingChatModel(ChatModel, Protocol):
 
 class DeterministicWellbeingResponder:
     """A deliberately bounded development fallback, not a model or clinical service."""
+
+    label = "Offline companion"
 
     def reply(
         self,
@@ -230,6 +245,7 @@ class OpenAICompatibleChatProvider:
         timeout_seconds: float = 25,
         max_output_tokens: int | None = None,
         thinking_level: str | None = None,
+        reasoning_effort: str | None = None,
         retry_attempts: int = 0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -238,7 +254,19 @@ class OpenAICompatibleChatProvider:
         self._timeout_seconds = timeout_seconds
         self._max_output_tokens = max_output_tokens
         self._thinking_level = thinking_level
+        self._reasoning_effort = reasoning_effort
         self._retry_attempts = retry_attempts
+
+    @property
+    def label(self) -> str:
+        return MODEL_LABELS.get(self._model, self._model)
+
+    @property
+    def _service_name(self) -> str:
+        host = urlparse(self._base_url).hostname or ""
+        if host.endswith("groq.com"):
+            return "Groq"
+        return "Gemini" if host.endswith("googleapis.com") else "The chat service"
 
     @classmethod
     def from_environment(cls) -> ChatModel:
@@ -267,6 +295,7 @@ class OpenAICompatibleChatProvider:
         timeout_seconds: float = 25,
         max_output_tokens: int | None = None,
         thinking_level: str | None = None,
+        reasoning_effort: str | None = None,
         retry_attempts: int = 0,
     ) -> OpenAICompatibleChatProvider:
         normalized_url = base_url.strip()
@@ -285,6 +314,7 @@ class OpenAICompatibleChatProvider:
             timeout_seconds=timeout_seconds,
             max_output_tokens=max_output_tokens,
             thinking_level=thinking_level,
+            reasoning_effort=reasoning_effort,
             retry_attempts=retry_attempts,
         )
 
@@ -336,6 +366,8 @@ class OpenAICompatibleChatProvider:
         }
         if self._max_output_tokens is not None:
             payload["max_completion_tokens"] = self._max_output_tokens
+        if self._reasoning_effort is not None:
+            payload["reasoning_effort"] = self._reasoning_effort
         if self._thinking_level is not None:
             payload["extra_body"] = {
                 "google": {
@@ -378,36 +410,47 @@ class OpenAICompatibleChatProvider:
             headers={
                 "Authorization": f"Bearer {self._api_key}",
                 "Content-Type": "application/json",
+                "User-Agent": CLIENT_NAME,
             },
             method="POST",
         )
 
-    @staticmethod
-    def _raise_provider_error(exc: Exception) -> Never:
+    def _raise_provider_error(self, exc: Exception) -> Never:
+        name = self._service_name
         if isinstance(exc, HTTPError):
             if exc.code in {401, 403}:
-                message = "Gemini rejected the API key or project permissions."
+                message = f"{name} rejected the API key or project permissions."
             elif exc.code == 429:
-                message = "Gemini's current rate limit or quota has been reached."
+                message = f"{name}'s current rate limit or quota has been reached."
             elif exc.code == 400:
-                message = "Gemini rejected the model request configuration."
+                message = f"{name} rejected the model request configuration."
             elif exc.code >= 500:
-                message = f"Gemini is temporarily unavailable (HTTP {exc.code})."
+                message = f"{name} is temporarily unavailable (HTTP {exc.code})."
             else:
-                message = f"Gemini returned HTTP {exc.code}."
-        elif isinstance(exc, TimeoutError):
-            message = "Gemini did not begin responding within 12 seconds."
+                message = f"{name} returned HTTP {exc.code}."
+        elif self._is_timeout(exc):
+            message = f"{name} did not begin responding within {self._timeout_seconds:.0f} seconds."
         else:
-            message = "The network connection to Gemini is unavailable."
+            message = f"The network connection to {name} is unavailable."
         raise RuntimeError(message) from exc
 
     @staticmethod
-    def _is_transient_error(exc: Exception) -> bool:
-        """Identify failures that can safely be retried before another model is used."""
-
-        return isinstance(exc, (URLError, TimeoutError)) or (
-            isinstance(exc, HTTPError) and (exc.code in {408, 429} or exc.code >= 500)
+    def _is_timeout(exc: Exception) -> bool:
+        return isinstance(exc, TimeoutError) or (
+            isinstance(exc, URLError) and isinstance(exc.reason, TimeoutError)
         )
+
+    @classmethod
+    def _is_transient_error(cls, exc: Exception) -> bool:
+        """Identify quick failures worth one retry before another model is used.
+
+        A timeout has already spent the user's patience, and a used-up quota
+        will not return in a second, so the next model answers instead.
+        """
+
+        if isinstance(exc, HTTPError):
+            return exc.code == 408 or exc.code >= 500
+        return isinstance(exc, URLError) and not cls._is_timeout(exc)
 
     def _open_with_retries(self, request: Request):  # type: ignore[no-untyped-def]
         """Open a request with bounded backoff before failover changes the model."""
@@ -420,7 +463,7 @@ class OpenAICompatibleChatProvider:
                     self._raise_provider_error(exc)
                 delay_seconds = float(2**attempt)
                 logger.warning(
-                    "Transient Gemini failure for model %s (attempt %d/%d); retrying in %.0fs",
+                    "Transient failure for model %s (attempt %d/%d); retrying in %.0fs",
                     self._model,
                     attempt + 1,
                     self._retry_attempts + 1,
@@ -459,7 +502,9 @@ class OpenAICompatibleChatProvider:
                 return ChatReply(assembled.strip(), safety_routed=False)
             if continuation_attempt == 0:
                 messages = self._continuation_messages(messages, assembled)
-        raise RuntimeError("Gemini could not finish its response within the output limit.")
+        raise RuntimeError(
+            f"{self._service_name} could not finish its response within the output limit."
+        )
 
     def _stream_messages(
         self,
@@ -487,7 +532,9 @@ class OpenAICompatibleChatProvider:
                         content = delta.get("content")
                         event_finish_reason = choice.get("finish_reason")
                     except (IndexError, KeyError, TypeError, json.JSONDecodeError) as exc:
-                        raise RuntimeError("Gemini returned an invalid streaming response.") from exc
+                        raise RuntimeError(
+                            f"{self._service_name} returned an invalid streaming response."
+                        ) from exc
                     if isinstance(event_finish_reason, str):
                         finish_reason = event_finish_reason
                     if isinstance(content, str) and content:
@@ -497,7 +544,7 @@ class OpenAICompatibleChatProvider:
         except (HTTPError, URLError, TimeoutError) as exc:
             self._raise_provider_error(exc)
         if not received_content:
-            raise RuntimeError("Gemini returned an empty streaming response.")
+            raise RuntimeError(f"{self._service_name} returned an empty streaming response.")
         return finish_reason, "".join(chunks)
 
     def stream_reply(
@@ -517,12 +564,16 @@ class OpenAICompatibleChatProvider:
                 return
             if continuation_attempt == 0:
                 messages = self._continuation_messages(messages, assembled)
-        raise RuntimeError("Gemini could not finish its response within the output limit.")
+        raise RuntimeError(
+            f"{self._service_name} could not finish its response within the output limit."
+        )
 
 
 def gemini_chat_provider(
     api_key: str,
     model: str | None = None,
+    *,
+    timeout_seconds: float = 12,
 ) -> OpenAICompatibleChatProvider:
     """Create the direct desktop Gemini adapter from a secret already held in memory."""
 
@@ -533,7 +584,7 @@ def gemini_chat_provider(
         GEMINI_OPENAI_BASE_URL,
         normalized_key,
         model or os.getenv("THERAPAI_GEMINI_MODEL", GEMINI_DEFAULT_MODEL),
-        timeout_seconds=12,
+        timeout_seconds=timeout_seconds,
         # Thinking tokens share the completion budget. A larger ceiling prevents a low-thinking
         # request from exhausting the budget in the middle of a visible sentence; normal concise
         # responses still stop naturally and therefore do not become slower.
@@ -545,18 +596,51 @@ def gemini_chat_provider(
     )
 
 
+def groq_chat_provider(api_key: str) -> OpenAICompatibleChatProvider:
+    """Create the optional backup that answers when Gemini is overloaded or out of quota."""
+
+    return OpenAICompatibleChatProvider.from_values(
+        GROQ_OPENAI_BASE_URL,
+        api_key,
+        os.getenv("THERAPAI_GROQ_MODEL", GROQ_DEFAULT_MODEL),
+        timeout_seconds=12,
+        max_output_tokens=1_024,
+        reasoning_effort="low",
+    )
+
+
+@dataclass(frozen=True)
+class ProviderFallback:
+    """Which backup answered, and why the model before it could not."""
+
+    answered_by: str
+    error: str
+
+    @property
+    def reason(self) -> str:
+        return f"provider_fallback:{self.answered_by}:{self.error}"
+
+
 class FailoverChatProvider:
     """Try configured providers in order without sending twice after a successful response."""
 
     def __init__(self, providers: Iterable[ChatModel]) -> None:
         self._providers = tuple(providers)
-        self._last_fallback_error: str | None = None
+        self._last_fallback: ProviderFallback | None = None
         if not self._providers:
             raise ValueError("At least one chat provider is required.")
 
     @property
-    def last_fallback_error(self) -> str | None:
-        return self._last_fallback_error
+    def providers(self) -> tuple[ChatModel, ...]:
+        return self._providers
+
+    @property
+    def last_fallback(self) -> ProviderFallback | None:
+        return self._last_fallback
+
+    @staticmethod
+    def _fallback(provider: ChatModel, error: RuntimeError) -> ProviderFallback:
+        return ProviderFallback(getattr(provider, "label", "A backup model"), str(error))
 
     def reply(
         self,
@@ -564,18 +648,18 @@ class FailoverChatProvider:
         context_summary: str | None = None,
         conversation_history: ChatHistory = (),
     ) -> ChatReply:
-        self._last_fallback_error = None
+        self._last_fallback = None
         last_error: RuntimeError | None = None
         for provider in self._providers:
             try:
                 reply = provider.reply(user_text, context_summary, conversation_history)
                 if last_error is None:
                     return reply
-                self._last_fallback_error = str(last_error)
+                self._last_fallback = self._fallback(provider, last_error)
                 return ChatReply(
                     reply.content,
                     reply.safety_routed,
-                    reason=f"provider_fallback:{last_error}",
+                    reason=self._last_fallback.reason,
                 )
             except RuntimeError as exc:
                 last_error = exc
@@ -588,7 +672,7 @@ class FailoverChatProvider:
         context_summary: str | None = None,
         conversation_history: ChatHistory = (),
     ) -> Iterator[str]:
-        self._last_fallback_error = None
+        self._last_fallback = None
         last_error: RuntimeError | None = None
         for provider in self._providers:
             emitted = False
@@ -606,7 +690,7 @@ class FailoverChatProvider:
                     emitted = True
                     yield reply.content
                 if last_error is not None:
-                    self._last_fallback_error = str(last_error)
+                    self._last_fallback = self._fallback(provider, last_error)
                 return
             except RuntimeError as exc:
                 if emitted:
@@ -627,27 +711,24 @@ def local_chat_provider() -> tuple[ChatModel, str]:
 
 
 def desktop_chat_provider_from_secrets() -> tuple[ChatModel, str]:
-    """Use Gemini automatically; local chat remains an explicit user choice."""
+    """Use Gemini, then Groq when its key is saved; local chat stays an explicit choice."""
 
     try:
-        api_key = load_local_secrets().get("GEMINI_API_KEY")
+        secrets = load_local_secrets()
     except RuntimeError:
         return CloudProviderNotConfigured(), "Gemini secrets file unreadable"
+    api_key = secrets.get("GEMINI_API_KEY")
     if not api_key:
         return CloudProviderNotConfigured(), "Gemini not configured"
     primary_model = os.getenv("THERAPAI_GEMINI_MODEL", GEMINI_DEFAULT_MODEL)
     fallback_model = os.getenv("THERAPAI_GEMINI_FALLBACK_MODEL", GEMINI_FALLBACK_MODEL)
+    primary = gemini_chat_provider(api_key, primary_model, timeout_seconds=8)
+    groq_key = secrets.get("GROQ_API_KEY")
+    backups = [groq_chat_provider(groq_key)] if groq_key else []
     provider = FailoverChatProvider(
-        (
-            gemini_chat_provider(api_key, primary_model),
-            gemini_chat_provider(api_key, fallback_model),
-        )
+        (primary, *backups, gemini_chat_provider(api_key, fallback_model))
     )
-    model_label = {
-        "gemini-3.8-flash": "Gemini 3.8 Flash",
-        "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
-    }.get(primary_model, primary_model)
-    return provider, f"{model_label} · cloud"
+    return provider, f"{primary.label} · cloud"
 
 
 def test_gemini_connection_from_secrets() -> None:
@@ -797,10 +878,12 @@ class VercelChatGateway:
                         if not line:
                             event_name = "message"
                         continue
-                    if event_name != "final":
+                    if event_name not in {"final", "error"}:
                         continue
                     try:
                         event = json.loads(line.removeprefix("data:").strip())
+                        if event_name == "error":
+                            raise RuntimeError(f"TherapAI cloud chat: {event['detail']}")
                         content = event["content"]
                     except (KeyError, TypeError, json.JSONDecodeError) as exc:
                         raise RuntimeError(
@@ -810,7 +893,8 @@ class VercelChatGateway:
                         raise RuntimeError("TherapAI cloud chat returned empty streamed content.")
                     yield content
                     return
-        except (HTTPError, URLError, TimeoutError) as exc:
+        except (HTTPException, OSError) as exc:
+            # URLError, TimeoutError, and dropped connections are all OSError subclasses.
             raise RuntimeError(
                 "TherapAI cloud chat is unavailable. You can return to local fallback mode."
             ) from exc

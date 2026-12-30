@@ -13,10 +13,17 @@ jobs:
         with:
           version: "latest"
       - name: Install tested dependencies
-        run: uv sync --extra desktop --extra vision --extra dev
+        run: uv sync --extra desktop --extra vision --extra voice --extra dev
       - name: Test behavior
         run: uv run pytest
       - name: Lint source and tests
         run: uv run ruff check src tests api scripts
       - name: Type-check the repository
         run: uv run pyright
+      - name: Check locked dependencies for known vulnerabilities
+        shell: bash
+        # CVE-2026-137940 (Pillow ImageMath) has no fixed release yet. TherapAI never imports
+        # Pillow; it arrives through the vision packages. Remove the exception once it is fixed.
+        run: |
+          uv export --frozen --all-extras --no-emit-project --quiet --output-file "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit@2.10.1 --disable-pip --require-hashes --ignore-vuln CVE-2026-137940 --requirement "$RUNNER_TEMP/requirements.txt"

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 from email.message import Message
+from http.client import IncompleteRead
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
+import pytest
 from pytest import MonkeyPatch
 
 from therapai.providers import chat
@@ -122,7 +124,7 @@ def test_direct_gemini_stream_uses_low_thinking_and_bounded_output(
 
     assert chunks == ["I hear ", "you."]
     assert captured["timeout"] == 12
-    assert captured["payload"]["model"] == "gemini-3.8-flash"
+    assert captured["payload"]["model"] == "gemini-helium"
     assert captured["payload"]["stream"] is True
     assert captured["payload"]["max_completion_tokens"] == 1_024
     assert captured["payload"]["extra_body"] == {
@@ -204,7 +206,11 @@ def test_gemini_stream_continues_once_when_token_limit_interrupts_answer(
 
 
 def test_gemini_quota_error_is_actionable(monkeypatch: MonkeyPatch) -> None:
+    calls = 0
+
     def fake_urlopen(_request: Any, timeout: float) -> FakeResponse:
+        nonlocal calls
+        calls += 1
         raise HTTPError("https://example.test", 429, "quota", Message(), None)
 
     monkeypatch.setattr(chat, "urlopen", fake_urlopen)
@@ -217,6 +223,8 @@ def test_gemini_quota_error_is_actionable(monkeypatch: MonkeyPatch) -> None:
         assert "quota" in str(exc).casefold()
     else:
         raise AssertionError("Quota errors must not be reported as generic failures.")
+    # The free limit resets daily, so asking the same model again only delays the backup.
+    assert calls == 1
 
 
 def test_desktop_gateway_forwards_multimodal_context_to_cloud_api(
@@ -274,6 +282,44 @@ def test_desktop_gateway_consumes_validated_vercel_stream(monkeypatch: MonkeyPat
     }
 
 
+class FakeFailedGatewayStream(FakeGatewayStreamResponse):
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        yield b"event: status\n"
+        yield b'data: {"stage": "generating"}\n'
+        yield b"\n"
+        yield b"event: error\n"
+        yield b'data: {"detail": "Gemini\'s current rate limit or quota has been reached."}\n'
+        yield b"\n"
+
+
+class FakeDroppedGatewayStream(FakeGatewayStreamResponse):
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        yield b"event: status\n"
+        raise self._error
+
+
+def test_desktop_gateway_reports_cloud_stream_error(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(chat, "urlopen", lambda _request, timeout: FakeFailedGatewayStream())
+    gateway = chat.VercelChatGateway.from_values("https://therapai.example", "desktop-token")
+
+    with pytest.raises(RuntimeError, match="rate limit or quota"):
+        list(gateway.stream_reply("Can we talk?"))
+
+
+@pytest.mark.parametrize("error", [IncompleteRead(b""), ConnectionResetError("reset")])
+def test_desktop_gateway_reports_dropped_connection(
+    monkeypatch: MonkeyPatch, error: Exception
+) -> None:
+    monkeypatch.setattr(chat, "urlopen", lambda _request, timeout: FakeDroppedGatewayStream(error))
+    gateway = chat.VercelChatGateway.from_values("https://therapai.example", "desktop-token")
+
+    with pytest.raises(RuntimeError, match="cloud chat is unavailable"):
+        list(gateway.stream_reply("Can we talk?"))
+
+
 def test_ollama_discovery_prefers_qwen_and_chat_stays_on_loopback(
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -321,3 +367,69 @@ def test_ollama_provider_rejects_nonlocal_urls() -> None:
         assert "loopback" in str(exc)
     else:
         raise AssertionError("A local provider must not accept a remote URL.")
+
+
+@pytest.mark.parametrize("failure", [TimeoutError(), URLError(TimeoutError())])
+def test_timed_out_model_is_not_asked_again_before_the_backup(
+    monkeypatch: MonkeyPatch, failure: Exception
+) -> None:
+    calls = 0
+
+    def fake_urlopen(_request: Any, timeout: float) -> FakeStreamingResponse:
+        nonlocal calls
+        calls += 1
+        raise failure
+
+    monkeypatch.setattr(chat, "urlopen", fake_urlopen)
+    monkeypatch.setattr(chat, "sleep", lambda _delay: None)
+
+    with pytest.raises(RuntimeError, match="did not begin responding within 12 seconds"):
+        list(chat.gemini_chat_provider("test-key").stream_reply("Hello"))
+    assert calls == 1
+
+
+def test_groq_backup_sends_its_own_request_format(monkeypatch: MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_urlopen(request: Any, timeout: float) -> FakeStreamingResponse:
+        captured["url"] = request.full_url
+        captured["user_agent"] = request.get_header("User-agent")
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeStreamingResponse([{"choices": [{"delta": {"content": "Hi."}}]}, "[DONE]"])
+
+    monkeypatch.setattr(chat, "urlopen", fake_urlopen)
+
+    assert list(chat.groq_chat_provider("test-key").stream_reply("Hello")) == ["Hi."]
+    assert captured["url"] == "https://api.groq.com/openai/v1/chat/completions"
+    # Groq's edge refuses Python's default client name with HTTP 403.
+    assert not captured["user_agent"].startswith("Python-urllib")
+    assert captured["payload"]["model"] == "openai/gpt-oss-120b"
+    assert captured["payload"]["reasoning_effort"] == "low"
+    assert "extra_body" not in captured["payload"]
+
+
+def test_provider_errors_name_the_service_that_failed(monkeypatch: MonkeyPatch) -> None:
+    def fake_urlopen(_request: Any, timeout: float) -> FakeResponse:
+        raise HTTPError("https://example.test", 401, "key", Message(), None)
+
+    monkeypatch.setattr(chat, "urlopen", fake_urlopen)
+
+    with pytest.raises(RuntimeError, match="Groq rejected the API key"):
+        chat.groq_chat_provider("test-key").reply("Hello")
+
+
+def test_failover_reports_which_model_answered(monkeypatch: MonkeyPatch) -> None:
+    def fake_urlopen(request: Any, timeout: float) -> FakeStreamingResponse:
+        if "googleapis" in request.full_url:
+            raise TimeoutError
+        return FakeStreamingResponse([{"choices": [{"delta": {"content": "Hi."}}]}, "[DONE]"])
+
+    monkeypatch.setattr(chat, "urlopen", fake_urlopen)
+    provider = chat.FailoverChatProvider(
+        (chat.gemini_chat_provider("test-key"), chat.groq_chat_provider("test-key"))
+    )
+
+    assert list(provider.stream_reply("Hello")) == ["Hi."]
+    assert provider.last_fallback is not None
+    assert provider.last_fallback.answered_by == "GPT-OSS 120B on Groq"
+    assert "did not begin responding" in provider.last_fallback.error

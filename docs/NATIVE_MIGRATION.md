@@ -59,7 +59,9 @@ The 23 September 2026 baseline on the development computer at 1280x720 and 30 FP
 - 151 submitted frames and 151 observed sink events (zero event difference).
 - 30.15 achieved FPS.
 - Native sink submission: 0.41 ms mean, 0.95 ms p95, 1.66 ms maximum.
-- In-memory BGR conversion: 7.30 ms mean, 9.29 ms p95, 86.36 ms maximum.
+- In-memory BGR conversion: 7.30 ms mean, 9.29 ms p95, 86.36 ms maximum. (Measured before
+  the 30 December 2026 switch to OpenCV, which cut a 1280x720 RGBA conversion from about
+  5.3 ms to 0.8 ms median in a separate microbenchmark; rerun this benchmark to compare.)
 - 34.32% of one CPU core, or 2.86% normalized across 12 logical processors.
 - 32,796,672-byte working-set increase while initializing the offscreen Qt scene and
   processing the synthetic sequence.
@@ -97,8 +99,7 @@ measured:
 - There is no persistence of raw camera frames.
 - Automated Python checks and a deterministic native-render test pass.
 
-If a custom plugin becomes necessary, the machine already has Visual Studio 2022 and
-Visual Studio 2019 C++ Build Tools. TherapAI currently runs PySide6/Qt 6.11.2, but a
-matching Qt 6.11.2 C++ development SDK is not present. It must be installed before a
+If a custom plugin becomes necessary, the machine already has the Visual Studio 2022 C++
+Build Tools. TherapAI currently runs PySide6/Qt 6.12.1, but a matching Qt 6.12.1 C++ development SDK is not present. It must be installed before a
 custom Qt plugin can be compiled and ABI-tested; PySide6 runtime wheels alone do not
 provide the complete Qt C++ development package.

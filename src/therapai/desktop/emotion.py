@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from math import atan2, degrees, hypot, isfinite
 from pathlib import Path
 from time import monotonic, sleep
+from types import ModuleType
 from typing import Any
 from urllib.request import urlopen
 
@@ -23,8 +24,8 @@ from platformdirs import user_cache_dir
 
 from therapai.desktop.calibration import PersonalExpressionCalibrator
 
-EMOTIEFF_MODEL_NAME = "enet_b0_8_va_mtl"
-EMOTIEFF_MODEL_VERSION = "emotiefflib-enet-b0-8-va-mtl-onnx-v1"
+EMOTIEFF_MODEL_NAME = "enet_b2_8"
+EMOTIEFF_MODEL_VERSION = "emotiefflib-enet-b2-8-onnx-v1"
 
 
 def _import_mediapipe_tasks() -> tuple[Any, Any]:
@@ -33,11 +34,22 @@ def _import_mediapipe_tasks() -> tuple[Any, Any]:
     MediaPipe treats TensorFlow as an optional dependency used only for API-doc
     decorators. Temporarily marking that optional package unavailable prevents an
     unrelated system TensorFlow installation from entering the desktop process.
+
+    MediaPipe also imports Matplotlib, but only for plotting helpers TherapAI never calls.
+    An empty stand-in during the import avoids more than a second of loading.
     """
 
     tensorflow_was_unloaded = "tensorflow" not in sys.modules
     if tensorflow_was_unloaded:
         sys.modules["tensorflow"] = None  # type: ignore[assignment]
+    matplotlib_stand_ins: dict[str, ModuleType] = {}
+    if "matplotlib" not in sys.modules:
+        package = ModuleType("matplotlib")
+        package.__path__ = []
+        pyplot = ModuleType("matplotlib.pyplot")
+        package.pyplot = pyplot  # type: ignore[attr-defined]
+        matplotlib_stand_ins = {"matplotlib": package, "matplotlib.pyplot": pyplot}
+        sys.modules.update(matplotlib_stand_ins)
     try:
         from mediapipe.tasks.python import (  # type: ignore[reportMissingImports]
             BaseOptions,
@@ -46,6 +58,9 @@ def _import_mediapipe_tasks() -> tuple[Any, Any]:
     finally:
         if tensorflow_was_unloaded and sys.modules.get("tensorflow") is None:
             sys.modules.pop("tensorflow", None)
+        for name, stand_in in matplotlib_stand_ins.items():
+            if sys.modules.get(name) is stand_in:
+                del sys.modules[name]
     return BaseOptions, vision
 
 
@@ -394,7 +409,9 @@ class _OnnxExpressionModel:
             sess_options=session_options,
             providers=["CPUExecutionProvider"],
         )
-        self._input_name = self._session.get_inputs()[0].name
+        model_input = self._session.get_inputs()[0]
+        self._input_name = model_input.name
+        self._input_size = int(model_input.shape[2])
         self._capabilities = self.CAPABILITIES.get(
             model_name,
             ExpressionModelCapabilities(model_name),
@@ -409,7 +426,7 @@ class _OnnxExpressionModel:
     ) -> tuple[dict[str, float], float | None, float | None]:
         # OpenCV supplies BGR pixels; EmotiEff was trained with RGB ImageNet statistics.
         rgb_face = cv2.cvtColor(face_crop, cv2.COLOR_BGR2RGB)
-        resized = cv2.resize(rgb_face, (224, 224)).astype("float32") / 255.0
+        resized = cv2.resize(rgb_face, (self._input_size, self._input_size)).astype("float32") / 255.0
         for channel in range(3):
             resized[..., channel] = (resized[..., channel] - self.MEAN[channel]) / self.STD[
                 channel
@@ -447,7 +464,7 @@ class _OnnxExpressionModel:
 class EmotionAnalyzer:
     """Run local pixel-based inference with quality gates and temporal stabilization."""
 
-    # The classifier receives a 224px face crop, so feeding full-HD frames only increases
+    # The classifier receives a small face crop, so feeding full-HD frames only increases
     # landmarking cost. Keeping the long edge bounded preserves normalized overlays and
     # expression quality while protecting the desktop UI on average hardware.
     LIVE_MAXIMUM_EDGE = 640

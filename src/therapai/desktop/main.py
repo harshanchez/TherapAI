@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-from PySide6.QtCore import QCoreApplication, QEvent, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QStandardPaths, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtMultimedia import QVideoSink
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
@@ -17,6 +17,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from therapai.application.service import TherapAIService
 from therapai.desktop.camera import SharedCameraView
 from therapai.desktop.controller import DesktopController
+from therapai.desktop.voice import delete_leftover_recordings
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import (
     CloudProviderNotConfigured,
@@ -68,6 +69,8 @@ def run() -> None:
         SharedCameraView, "TherapAI", 1, 0, cast(Any, "SharedCameraView")
     )
 
+    temporary = QStandardPaths.StandardLocation.TempLocation
+    delete_leftover_recordings(Path(QStandardPaths.writableLocation(temporary)))
     service, provider_label = create_desktop_service()
     controller = DesktopController(service, provider_label)
     engine = QQmlApplicationEngine()
@@ -77,13 +80,18 @@ def run() -> None:
     if not engine.rootObjects():
         service.close()
         raise RuntimeError(f"Unable to load QML from {qml_path}")
+    # Keep this reference. Without it Python releases the window at once, and with it the
+    # camera view found below, so the camera would never open.
+    window = engine.rootObjects()[0]
+
     def attach_camera_sink() -> None:
-        camera_sink = engine.rootObjects()[0].findChild(QVideoSink, "cameraVideoSink")
+        camera_sink = window.findChild(QVideoSink, "cameraVideoSink")
         if camera_sink is None:
             controller.camera_bridge_failed()
             return
         controller.attach_video_sink(camera_sink)
 
+    QTimer.singleShot(0, controller.resume_session)
     QTimer.singleShot(750, attach_camera_sink)
     try:
         exit_code = application.exec()

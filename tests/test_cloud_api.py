@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Sequence
 
 from fastapi.testclient import TestClient
@@ -96,6 +97,45 @@ def test_cloud_stream_reports_status_then_validated_final_reply() -> None:
     assert '"stage": "generating"' in response.text
     assert "event: final" in response.text
     assert "A small pause can be a useful first step." in response.text
+
+
+class CrashingCloudProvider:
+    def reply(
+        self,
+        user_text: str,
+        context_summary: str | None = None,
+        conversation_history: Sequence[tuple[str, str]] = (),
+    ) -> ChatReply:
+        raise ValueError("internal detail that must not leak")
+
+
+def _stream_events(body: str) -> list[tuple[str, dict[str, object]]]:
+    events: list[tuple[str, dict[str, object]]] = []
+    for block in body.strip().split("\n\n"):
+        name, data = block.split("\n", 1)
+        events.append((name.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+    return events
+
+
+def test_cloud_stream_reports_provider_failure_as_error_event() -> None:
+    client = TestClient(create_cloud_app(UnavailableCloudProvider()))
+
+    response = client.post("/v1/cloud-chat/stream", json={"content": "I had a difficult day."})
+
+    assert _stream_events(response.text) == [
+        ("status", {"stage": "generating"}),
+        ("error", {"detail": "Primary quota exhausted"}),
+    ]
+
+
+def test_cloud_stream_hides_unexpected_failure_details() -> None:
+    client = TestClient(create_cloud_app(CrashingCloudProvider()))
+
+    response = client.post("/v1/cloud-chat/stream", json={"content": "I had a difficult day."})
+
+    events = _stream_events(response.text)
+    assert [name for name, _data in events] == ["status", "error"]
+    assert "internal detail" not in response.text
 
 
 def test_cloud_provider_fails_over_after_primary_error() -> None:
