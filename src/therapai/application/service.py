@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from therapai.application.memory import Memory
+from therapai.domain.companion import DEFAULT_NAME, name_instruction
 from therapai.domain.models import (
     ChatReply,
     CheckIn,
@@ -62,6 +63,7 @@ class TherapAIService:
         self._repository = repository
         self._chat_model = chat_model
         self.memory = memory or Memory(repository)
+        self.companion_name = DEFAULT_NAME
 
     def create_check_in(self, mood: int, energy: int, stress: int, note: str | None) -> CheckIn:
         return self._repository.create_check_in(CheckIn.create(mood, energy, stress, note))
@@ -186,7 +188,7 @@ class TherapAIService:
 
     def _background(
         self, model: ChatModel, conversation_id: UUID, content: str, context_summary: str | None
-    ) -> tuple[str | None, ChatHistory]:
+    ) -> tuple[str, ChatHistory]:
         """Collect what the model needs to carry on from where the conversation stopped.
 
         What was said in offline chat stays out of anything a cloud service receives.
@@ -208,8 +210,8 @@ class TherapAIService:
         except Exception:
             logger.warning("Memory could not be searched.")
             remembered = None
-        context = "\n".join(part for part in (context_summary, pause, remembered) if part)
-        return context or None, [(message.role.value, message.content) for message in messages]
+        parts = (name_instruction(self.companion_name), context_summary, pause, remembered)
+        return "\n".join(part for part in parts if part), [(message.role.value, message.content) for message in messages]
 
     def _screened_provider_reply(
         self,

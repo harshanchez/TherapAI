@@ -266,7 +266,7 @@ def test_personal_words_reach_the_speech_model(talk: Talk) -> None:
 
 def test_choosing_a_voice_plays_a_sample(talk: Talk) -> None:
     talk.voice.set_voice(2)
-    assert talk.said == [module.PREVIEW]
+    assert talk.said == [module.PREVIEW.format("Clara")]
     talk.voice._speaker.finished.emit()
     assert talk.state == "idle"
 

@@ -14,7 +14,7 @@ Item {
             spacing: 18
 
             AppText { heading: true; font.pixelSize: 34; text: "Welcome to TherapAI" }
-            AppText { text: "A quiet place to talk things through and notice how you are doing." }
+            AppText { text: "A quiet place to talk things through with " + therapaiController.companion_name + ", an AI companion, and notice how you are doing. You can change the name in Settings." }
             AppText { text: "TherapAI is not a therapist and cannot help in an emergency. If you may be in danger, contact your local emergency number." }
             AppText { quiet: true; text: "Your history is encrypted on this PC. Messages you send are answered by Gemini, a Google service, unless you choose offline chat in Settings." }
             SettingSwitch {

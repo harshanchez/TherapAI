@@ -28,6 +28,7 @@ from therapai.desktop.frames import preview_pixel_metrics, qimage_to_bgr
 from therapai.desktop.memory import MemoryKeeper
 from therapai.desktop.messages import MessageListModel
 from therapai.desktop.mood import MoodTracker
+from therapai.domain.companion import DEFAULT_NAME, clean_name
 from therapai.providers.chat import (
     desktop_chat_provider_from_secrets,
     local_chat_provider,
@@ -164,6 +165,8 @@ class DesktopController(QObject):
         self._voice.transcript.connect(self._apply_voice_transcript)
         self._voice.recorded.connect(self._mood.heard)
         self._voice.started.connect(self._mood.prepare_voice)
+        self._companion_name = DEFAULT_NAME
+        self._use_companion_name(str(self._settings.value("companion/name", "") or ""))
         self._emotion_busy = False
         self._next_emotion_frame_at = 0.0
         self._last_emotion_reading_at = 0.0
@@ -208,6 +211,28 @@ class DesktopController(QObject):
     @Property(QObject, constant=True)
     def memory(self) -> MemoryKeeper:
         return self._memory
+
+    @Property(str, notify=state_changed)
+    def companion_name(self) -> str:
+        return self._companion_name
+
+    def _use_companion_name(self, text: str) -> str:
+        """Use a name everywhere, and return what is wrong with it or an empty string."""
+
+        try:
+            name = clean_name(text)
+        except ValueError as exc:
+            return str(exc)
+        self._companion_name = self._service.companion_name = self._voice.companion_name = name
+        return ""
+
+    @Slot(str, result=str)
+    def set_companion_name(self, text: str) -> str:
+        problem = self._use_companion_name(text)
+        if not problem:
+            self._settings.setValue("companion/name", self._companion_name)
+            self.state_changed.emit()
+        return problem
 
     @Slot(bool)
     def set_memory_enabled(self, enabled: bool) -> None:
@@ -603,7 +628,7 @@ class DesktopController(QObject):
         self._pending_message = content.strip()
         self._streaming_reply = ""
         self._is_thinking = True
-        self._status = "TherapAI is thinking…"
+        self._status = f"{self._companion_name} is thinking…"
         self._refresh_messages()
         self.state_changed.emit()
         future = self._executor.submit(
@@ -679,7 +704,7 @@ class DesktopController(QObject):
         if not self._is_thinking or self._discard_next_reply:
             return
         self._streaming_reply = cumulative_content
-        self._status = "TherapAI is responding…"
+        self._status = f"{self._companion_name} is responding…"
         self._refresh_messages()
         self.state_changed.emit()
 
@@ -1559,6 +1584,8 @@ class DesktopController(QObject):
         self._memory.refresh()
         self._mood.delete()
         self._voice.forget()
+        self._use_companion_name("")  # It may be the name of someone the person knows.
+        self._settings.remove("companion/name")
         self._discard_next_reply = self._is_thinking
         self._conversation_id = None
         self._history.clear()

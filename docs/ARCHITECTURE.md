@@ -18,6 +18,7 @@ stateless cloud API, domain safety, and provider code.
 ## Package ownership
 
 - `domain/models.py`: validated entities and shared expression taxonomy.
+- `domain/companion.py`: the companion's name, which names are allowed, and what the model is told.
 - `domain/safety.py`: deterministic input and output safety routing.
 - `application/service.py`: conversation, check-in, observation, correction, export,
   and deletion use cases.

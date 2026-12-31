@@ -69,7 +69,7 @@ send. Raw frames, recordings, and continuous sensor updates are never sent to Ge
   local SQLite storage.
 - The encryption key is stored through Windows Credential Manager.
 - Voice recordings stay in memory and are never written to a file.
-- The personal word list for speech recognition is saved without encryption.
+- The personal word list for speech recognition and the companion's name are saved without encryption.
 - Camera frames are temporary and processed on-device.
 - `evaluation-data/` is ignored because it may contain consented face images.
 - Secrets, local databases, model caches, and user media must never be committed.

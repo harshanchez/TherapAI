@@ -28,14 +28,31 @@ GlassPanel {
         anchors.bottomMargin: 14
         spacing: 12
 
-        AppButton {
-            Layout.alignment: Qt.AlignRight
-            kind: "link"
-            text: "New chat"
-            Accessible.name: "Start a new chat"
-            visible: messages.count > 0
-            enabled: !therapaiController.is_thinking
-            onClicked: therapaiController.new_chat()
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 2
+            spacing: 8
+            AppText {
+                objectName: "companionName"
+                heading: true
+                Layout.fillWidth: false
+                Layout.alignment: Qt.AlignBaseline
+                Layout.maximumWidth: chat.width * 0.45
+                font.pixelSize: Theme.section
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+                text: therapaiController.companion_name
+            }
+            AppText { Layout.alignment: Qt.AlignBaseline; quiet: true; text: "AI companion" }
+            AppButton {
+                Layout.alignment: Qt.AlignBaseline
+                kind: "link"
+                text: "New chat"
+                Accessible.name: "Start a new chat"
+                visible: messages.count > 0
+                enabled: !therapaiController.is_thinking
+                onClicked: therapaiController.new_chat()
+            }
         }
         Item {
             Layout.fillWidth: true

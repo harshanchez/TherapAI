@@ -15,6 +15,9 @@ Last code audit: 31 December 2026.
   empty one and keeps the old one saved. The model receives the newest 40 messages (at most 16,000
   characters) and is told when an hour or more has passed. Messages
   answered in offline chat are left out of what a cloud model receives.
+- The companion is called Clara, and the person can change the name in Settings. The chat model is
+  told the name with every message. Professional titles such as "Dr" are refused, and the chat
+  always shows "AI companion" beside the name.
 - Long-term memory, on by default, with a switch in Settings:
   - Notes: every six messages, and when a new chat starts, the lighter Gemini model turns new
     messages into short notes (person, worry, goal, plan, what helps, about you).
@@ -111,8 +114,9 @@ Last code audit: 31 December 2026.
 
 ## Known issues
 
-- On the free tier, Gemini's voice allows 3 replies a minute, so the voice changes during a normal
-  conversation. A key with billing is needed. Its daily limit on either tier has not been measured.
+- On the free tier, Gemini's voice allows 3 replies a minute and 10 a day (31 December 2026), so
+  the voice changes during a normal conversation. A key with billing is needed. Its limits with
+  billing have not been measured.
 - This PC's voice sometimes misreads a word. In 50 test sentences with "bombed", two came out wrong,
   and different ones each time, so respelling the word does not help.
 
@@ -160,7 +164,7 @@ which the two write differently, it was 8.6% and 13.5% against 10.2% and 16.2%. 
 send voice recordings off this PC.
 
 The personal word list is saved in the Windows preferences without encryption. Settings says so,
-and deleting all data clears it. The list guides the speech model; it does not train it. Real
+and deleting all data clears it. The companion's name is saved there too, and is also cleared. The list guides the speech model; it does not train it. Real
 training would need recordings of the person, which the app does not keep.
 
 Voice adds about 1 GB of memory while in use, on top of the camera models.

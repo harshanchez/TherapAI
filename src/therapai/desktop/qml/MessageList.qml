@@ -54,7 +54,7 @@ ListView {
         width: ListView.view.width
         height: body.implicitHeight + (own ? 18 : 0)
         Accessible.role: Accessible.StaticText
-        Accessible.name: (own ? "You: " : "TherapAI: ") + messageContent
+        Accessible.name: (own ? "You: " : therapaiController.companion_name + ": ") + messageContent
 
         Rectangle {
             visible: message.own

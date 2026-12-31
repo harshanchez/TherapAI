@@ -33,6 +33,9 @@ TherapAI is an English-only, 18+ emotional-wellness companion. It may help a use
   the safety checks. Support messages are always spoken on this PC, so they do not depend on the
   internet, and offline chat sends nothing. What the person said is never sent as sound.
 - The spoken voice is computer-made, and Settings says so. It must not be used to imitate a real person.
+- The companion has a human first name, so the chat always shows "AI companion" beside it, professional
+  titles are refused, and the model is told to say that it is an AI when asked. The name is saved
+  without encryption and sent to the chat model.
 - The optional list of personal names and words is saved without encryption, which Settings states, and is
   removed with the rest of the data.
 - The resulting user message is retained as encrypted local chat history; raw voice transcripts are not stored separately.

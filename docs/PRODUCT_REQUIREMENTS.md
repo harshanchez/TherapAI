@@ -40,7 +40,9 @@ closes workers, camera/model resources, repository, and declarative objects clea
 The app shall use the versioned TherapAI persona on every generative request, retain
 recent context, and show each response only after it is complete and screened. Each launch
 shall carry on with the last chat, after the 18+ confirmation, without a greeting and without
-sending anything. The user shall be able to start a new chat without deleting the old one.
+sending anything. The user shall be able to start a new chat without deleting the old one, and to
+change the companion's name. The name shall not carry a professional title, and the companion shall
+say that it is an AI when asked.
 
 Implementation: `providers/prompts.py`, `providers/chat.py`,
 `application/service.py`, `desktop/controller.py`.

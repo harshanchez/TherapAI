@@ -13,6 +13,7 @@ from PySide6.QtCore import Property, QObject, QSettings, QTimer, Signal, Slot
 from therapai.desktop.listening import Listener, TurnDetector
 from therapai.desktop.speaking import VOICES, Speaker
 from therapai.desktop.voice import SAMPLE_RATE, LocalTranscriber, personal_words
+from therapai.domain.companion import DEFAULT_NAME
 from therapai.providers.speech import GEMINI_VOICES, GeminiVoice
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,7 @@ ECHO_MILLISECONDS = 300
 TAIL_MILLISECONDS = 350
 REST_AFTER_MILLISECONDS = 5 * 60_000
 
-PREVIEW = "Hi, it's good to hear from you. Take your time, there's no rush."
+PREVIEW = "Hi, I'm {}. It's good to hear from you. Take your time, there's no rush."
 
 
 class VoiceConversation(QObject):
@@ -47,6 +48,7 @@ class VoiceConversation(QObject):
         self._settings = settings
         self._automatic = bool(settings.value("voice/automatic", False, type=bool))
         self._voice = min(max(int(str(settings.value("voice/voice", 0))), 0), len(VOICES) - 1)
+        self.companion_name = DEFAULT_NAME
         self._gemini: GeminiVoice | None = None
         self._from_gemini = bool(settings.value("voice/from_gemini", True, type=bool))
         saved = int(str(settings.value("voice/gemini_voice", 0)))
@@ -447,7 +449,7 @@ class VoiceConversation(QObject):
     def _play_sample(self) -> None:
         self.end()
         self._set_state("speaking")
-        self._speaker.say(PREVIEW, self._voice, self._gemini_speech())
+        self._speaker.say(PREVIEW.format(self.companion_name), self._voice, self._gemini_speech())
 
     @Property(str, notify=changed)
     def words(self) -> str:

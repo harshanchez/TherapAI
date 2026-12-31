@@ -14,6 +14,7 @@ import pytest
 from therapai.application import memory as memory_module
 from therapai.application.memory import Memory
 from therapai.application.service import TherapAIService
+from therapai.domain.companion import name_instruction
 from therapai.domain.models import ChatReply, MemoryNote, Message, MessageRole
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import DeterministicWellbeingResponder
@@ -206,7 +207,7 @@ def test_nothing_said_while_memory_was_off_is_noted_later(setup: Setup) -> None:
     setup.say("My sister Tanvi is getting married soon")
     setup.memory.index()
     setup.memory.learn()
-    assert setup.cloud.context == ""
+    assert setup.cloud.context == name_instruction("Clara")
     setup.memory.set_enabled(True)
     setup.memory.learn()
     assert setup.taker.read == []

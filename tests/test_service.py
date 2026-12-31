@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from therapai.application.service import TherapAIService
+from therapai.domain.companion import name_instruction
 from therapai.domain.models import ChatReply, Message, MessageRole
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import DeterministicWellbeingResponder, FailoverChatProvider
@@ -99,7 +100,7 @@ def test_visual_context_is_forwarded_without_raw_camera_data(tmp_path: Path) -> 
 
     service.send_message(conversation.id, "I feel okay", "Local expression estimate: happy")
 
-    assert provider.context == "Local expression estimate: happy"
+    assert provider.context == name_instruction("Clara") + "\nLocal expression estimate: happy"
     service.close()
 
 
@@ -327,7 +328,7 @@ def test_the_model_is_told_how_long_ago_the_last_message_was(tmp_path: Path) -> 
     assert "3 days ago" in provider.context
 
     service.send_message(conversation.id, "Still here.")
-    assert provider.context is None
+    assert provider.context == name_instruction("Clara")
     service.close()
 
 
@@ -410,4 +411,18 @@ def test_expression_correction_and_calibration_preference_are_encrypted_and_expo
     database_bytes = database_path.read_bytes()
     assert b'"corrected_label":"sadness"' not in database_bytes
     assert b'"enabled": true' not in database_bytes
+    service.close()
+
+
+def test_the_chat_model_is_told_the_chosen_name(tmp_path: Path) -> None:
+    model = RecordingProvider()
+    service = TherapAIService(
+        SQLiteRepository(tmp_path / "name.sqlite3", TextCipher.for_testing()), model
+    )
+    conversation = service.create_conversation()
+    service.send_message(conversation.id, "Hello")
+    assert 'Your name is "Clara"' in str(model.context)
+    service.companion_name = "Grace"
+    service.send_message(conversation.id, "Hello again")
+    assert 'Your name is "Grace"' in str(model.context)
     service.close()

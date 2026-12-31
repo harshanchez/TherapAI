@@ -23,7 +23,7 @@ SettingsCard {
               : "Hold the button while you talk and let go to send. A quick press keeps listening until you press again."
     }
 
-    AppText { Layout.topMargin: 6; text: "TherapAI's voice" }
+    AppText { Layout.topMargin: 6; text: therapaiController.companion_name + "'s voice" }
     SegmentedChoice {
         objectName: "voiceSource"
         visible: card.voice.gemini_available

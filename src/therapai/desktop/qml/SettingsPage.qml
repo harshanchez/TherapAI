@@ -38,6 +38,8 @@ Item {
                     width: scroll.availableWidth - 18
                     spacing: 14
 
+                    CompanionSettings {}
+
                     VoiceSettings {}
 
                     SettingsCard {

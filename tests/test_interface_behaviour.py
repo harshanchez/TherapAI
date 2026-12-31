@@ -128,6 +128,32 @@ def test_voice_can_be_chosen_and_is_played(
     assert interface.voice.property("voice") == 2
 
 
+def test_the_companion_can_be_renamed(interface: Interface, saved_settings: QSettings) -> None:
+    controller = interface.controller
+    assert interface.named("companionName").property("text") == "Clara"
+    interface.show(SETTINGS)
+    box, note = interface.named("companionNameInput"), interface.named("companionNameNote")
+
+    box.setProperty("text", "Dr. Grace")
+    activate(interface, interface.named("saveCompanionName"))
+    assert "professional title" in note.property("text")
+    assert controller.property("companion_name") == "Clara"
+
+    box.setProperty("text", " Grace ")
+    activate(interface, interface.named("saveCompanionName"))
+    assert "professional title" not in note.property("text")
+    assert box.property("text") == "Grace"
+    assert interface.named("companionName").property("text") == "Grace"
+    assert controller._service.companion_name == "Grace"
+    assert controller._voice.companion_name == "Grace"
+    saved_settings.sync()
+    assert saved_settings.value("companion/name") == "Grace"
+
+    controller.delete_all_data()
+    interface.settle()
+    assert box.property("text") == "Clara"
+
+
 def test_gemini_voices_are_offered_only_when_gemini_can_speak(
     interface: Interface, monkeypatch: pytest.MonkeyPatch
 ) -> None:
