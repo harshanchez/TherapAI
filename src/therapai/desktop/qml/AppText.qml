@@ -12,6 +12,6 @@ Text {
     color: quiet ? Theme.muted : Theme.ink
     font.pixelSize: quiet ? Theme.caption : Theme.body
     font.weight: heading ? Font.DemiBold : Font.Normal
-    lineHeight: heading ? 1.1 : 1.3
+    lineHeight: heading ? 1.1 : 1.35
     wrapMode: Text.WordWrap
 }

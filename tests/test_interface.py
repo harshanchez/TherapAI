@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -12,7 +13,6 @@ import pytest
 from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
-    QObject,
     QPointF,
     QRectF,
     QSettings,
@@ -27,6 +27,8 @@ from therapai.application.service import TherapAIService
 from therapai.desktop import main, system
 from therapai.desktop.camera import SharedCameraView
 from therapai.desktop.controller import DesktopController
+from therapai.desktop.conversation import VoiceConversation
+from therapai.desktop.listening import Listener
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import DeterministicWellbeingResponder
 from therapai.security.encryption import TextCipher
@@ -34,7 +36,7 @@ from therapai.security.encryption import TextCipher
 TALK, CHECK_IN, HISTORY, SETTINGS = PAGES = range(4)
 MINIMUM_SIZE = (1120, 720)
 DEFAULT_SIZE = (1440, 900)
-PAGE_MARGIN = 28
+PAGE_MARGIN = 24
 
 
 @dataclass
@@ -79,19 +81,26 @@ class Interface:
         return next((item for item in found if item.isVisible()), found[0])
 
     @property
-    def voice(self) -> QObject:
-        found = self.window.findChild(QObject, "voiceCapture")
-        assert found is not None
-        return found
+    def voice(self) -> VoiceConversation:
+        return self.controller._voice
 
-    def theme_color(self, name: str) -> QColor:
+    def talk(self) -> None:
+        """Press the talk button once, which keeps the stand-in microphone open."""
+        self.voice.press()
+        self.voice.release()
+        self.settle()
+
+    def theme(self, name: str) -> Any:
         probe = QQmlComponent(self.engine)
         folder = QUrl.fromLocalFile(str(Path(main.__file__).with_name("qml") / "Probe.qml"))
-        source = f"import QtQuick\nQtObject {{ readonly property color value: Theme.{name} }}"
+        source = f"import QtQuick\nQtObject {{ readonly property var value: Theme.{name} }}"
         probe.setData(source.encode(), folder)
         created = probe.create()
         assert created is not None, probe.errorString()
-        return QColor(created.property("value"))
+        return created.property("value")
+
+    def theme_color(self, name: str) -> QColor:
+        return QColor(self.theme(name))
 
     def press(
         self,
@@ -109,15 +118,24 @@ class Interface:
             1
             for item in self.items()
             for child in item.children()
-            if child.inherits("QQuickAbstractAnimation")
-            and child.property("running")
-            and child.property("loops") == -1
+            if child.property("running")
+            and (
+                (child.inherits("QQuickAbstractAnimation") and child.property("loops") == -1)
+                or child.inherits("QQuickFrameAnimation")
+            )
         )
 
 
 def describe(item: QQuickItem) -> str:
     text = item.property("text") or item.objectName() or ""
     return f"{item.metaObject().className().split('_QML')[0]} {text!r}"
+
+
+def start_without_microphone(listener: Listener, detector: Any = None) -> None:
+    listener.stop()
+    listener._detector = detector
+    listener._on = True
+    listener.opened.emit()
 
 
 @pytest.fixture
@@ -137,7 +155,7 @@ def interface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inter
     controller = DesktopController(service)
     monkeypatch.setattr(controller, "_start_preferred_camera", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(controller, "_start_shared_camera", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(controller._transcriber, "preload", lambda: None)
+    monkeypatch.setattr(Listener, "start", start_without_microphone)
     controller._age_confirmed = True
     controller._history = [("assistant", "What is on your mind?"), ("user", "A long day.")]
     controller._refresh_messages()
@@ -157,6 +175,10 @@ def interface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Inter
     QCoreApplication.processEvents()
     controller.close()
     service.close()
+    # Clear this window away here. Left alone, Python may do it on a background voice thread
+    # during a later test, and Qt crashes when a window is destroyed from the wrong thread.
+    del window, ready, engine, controller
+    gc.collect()
 
 
 def inside_scroll_area(item: QQuickItem) -> bool:
@@ -217,16 +239,18 @@ def test_keyboard_focus_is_visible_on_every_control(interface: Interface, page: 
 
 
 def test_voice_button_works_from_the_keyboard(interface: Interface) -> None:
-    session = interface.window.findChild(QObject, "audioSession")
-    assert session is not None
-    session.setProperty("recorder", None)  # Detached, so pressing the button cannot record.
     button = interface.named("voiceButton")
 
     button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
     interface.press(Qt.Key.Key_Space)
 
-    assert interface.voice.property("recording") is True
-    assert "Recording locally" in interface.controller._voice_status
+    assert interface.voice.property("microphone_on") is True
+    assert "Press again to send" in interface.named("voiceStatus").property("text")
+
+    interface.press(Qt.Key.Key_Space)
+    interface.settle(300)
+
+    assert interface.voice.property("microphone_on") is False
 
 
 @pytest.mark.parametrize("page", PAGES)
@@ -254,14 +278,14 @@ def test_reduced_motion_stops_every_endless_animation(interface: Interface) -> N
     controller._is_thinking = True
     controller._refresh_messages()
     controller.state_changed.emit()
-    interface.voice.setProperty("recording", True)
-    interface.settle()
+    interface.talk()
     assert interface.endless_animations() > 0
 
     interface.window.setProperty("reduceMotion", True)
     interface.settle()
 
     assert interface.endless_animations() == 0
+    assert interface.named("listeningRing").isVisible(), "nothing shows that the microphone is on"
 
 
 def luminance(color: QColor) -> float:
@@ -281,15 +305,19 @@ def test_control_outlines_meet_the_3_to_1_contrast_minimum(
     assert (outline + 0.05) / (behind + 0.05) >= 3
 
 
-def test_tabbing_to_a_control_scrolls_it_into_view(interface: Interface) -> None:
+@pytest.mark.parametrize("name", ["deleteDataButton", "personalWords"])
+def test_tabbing_to_a_control_scrolls_it_into_view(interface: Interface, name: str) -> None:
     interface.show(SETTINGS, MINIMUM_SIZE)
-    button = interface.named("deleteDataButton")
-    assert button.mapToScene(QPointF(0, button.height())).y() > MINIMUM_SIZE[1]
+    control = interface.named(name)
+    away = "deleteDataButton" if name == "personalWords" else "personalWords"
 
-    button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    interface.named(away).forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    interface.settle()
+    control.forceActiveFocus(Qt.FocusReason.TabFocusReason)
     interface.settle()
 
-    assert button.mapToScene(QPointF(0, button.height())).y() <= MINIMUM_SIZE[1]
+    assert control.mapToScene(QPointF(0, 0)).y() >= 80
+    assert control.mapToScene(QPointF(0, control.height())).y() <= MINIMUM_SIZE[1]
 
 
 def test_motion_switch_changes_the_saved_preference(interface: Interface) -> None:

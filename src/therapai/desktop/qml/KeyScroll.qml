@@ -16,13 +16,15 @@ QtObject {
         event.accepted = true
     }
 
-    // Keyboard users must see the control they tab to, even in a scrolling area.
+    // Keyboard users must see the control they tab to, even in a scrolling area, or in one
+    // inside another: a text box scrolls by itself within a page that scrolls.
     function reveal(item) {
-        let area = item ? item.parent : null
-        while (area && !(area instanceof Flickable))
-            area = area.parent
-        if (!area || area === item || area instanceof ListView || area.height <= 0)
-            return
+        for (let area = item ? item.parent : null; area; area = area.parent)
+            if (area instanceof Flickable && !(area instanceof ListView) && area.height > 0)
+                show(item, area)
+    }
+
+    function show(item, area) {
         const top = item.mapToItem(area.contentItem, 0, 0).y
         const bottom = top + item.height
         if (top - 12 < area.contentY)

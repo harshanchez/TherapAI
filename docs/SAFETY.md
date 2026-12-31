@@ -16,7 +16,12 @@ TherapAI is an English-only, 18+ emotional-wellness companion. It may help a use
 
 - Check-ins and chat messages are encrypted before local SQLite storage.
 - Chat history is retained locally until the user deletes all data.
-- Webcam frames and microphone recordings are processed on-device only and deleted after inference/transcription.
+- Webcam frames and microphone recordings are processed in memory on-device only and never written to disk.
+- In automatic mode the microphone listens until the person ends it, leaves the Talk screen, minimises the
+  window, or stays quiet for two minutes. The screen shows whenever it is on.
+- The spoken voice is computer-made, and Settings says so. It must not be used to imitate a real person.
+- The optional list of personal names and words is saved without encryption, which Settings states, and is
+  removed with the rest of the data.
 - The resulting user message is retained as encrypted local chat history; raw voice transcripts are not stored separately.
 - Cloud sync is not enabled. During local prototype testing, a connected Gemini model receives only
   the current chat input, bounded recent conversation history, the latest check-in, and one fresh,

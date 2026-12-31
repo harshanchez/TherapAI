@@ -33,8 +33,8 @@ uv run pytest
 
 The first vision run downloads MediaPipe landmark tasks to the TherapAI user cache
 and the EmotiEff ONNX expression model to the EmotiEff user cache. The first voice
-run downloads the `faster-whisper` `tiny.en` model. These model weights are not kept
-in this repository.
+run downloads the speech and voice models, about 1 GB. These model weights are not kept
+in this repository. Their licences are listed in [third-party material](THIRD_PARTY.md).
 
 ## Configure Gemini securely
 
@@ -68,7 +68,8 @@ send. Raw frames, recordings, and continuous sensor updates are never sent to Ge
 - Chat, check-ins, expression observations, and corrections are encrypted before
   local SQLite storage.
 - The encryption key is stored through Windows Credential Manager.
-- Voice recordings are temporary and deleted after transcription.
+- Voice recordings stay in memory and are never written to a file.
+- The personal word list for speech recognition is saved without encryption.
 - Camera frames are temporary and processed on-device.
 - `evaluation-data/` is ignored because it may contain consented face images.
 - Secrets, local databases, model caches, and user media must never be committed.
@@ -85,6 +86,8 @@ send. Raw frames, recordings, and continuous sensor updates are never sent to Ge
 - `src/therapai/evaluation/`: consent-aware offline expression evaluation and
   fine-tuning readiness gate.
 - `api/index.py`: minimal Vercel Python Function entry point.
+- `scripts/render_world.py`, `scripts/build_icons.py`, `scripts/compile_shaders.py`: redraw the
+  background, the icon font, and the glass and talk-button shaders.
 - `tests/`: behavior, safety, persistence, provider, desktop, camera, and model tests.
 - `scripts/configure-local-secrets.ps1`: owner-only Gemini and Groq secret setup.
 - `scripts/inspect_local_profile.py`: prints non-sensitive local database row counts.

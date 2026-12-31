@@ -35,13 +35,24 @@ stateless cloud API, domain safety, and provider code.
 - `desktop/tone.py`: local voice tone and words models, and loudness, pitch and pause measures.
 - `desktop/mood.py`: `MoodTracker`, which runs those models on its own worker and feeds QML.
 - `desktop/calibration.py`: bounded opt-in score calibration from user corrections.
-- `desktop/voice.py`: lazy local faster-whisper transcription; a cached model is preloaded
-  when recording starts.
+- `desktop/conversation.py`: `VoiceConversation`, the state machine for both ways of talking. It
+  owns the three parts below and is what the talk button and the voice settings use.
+- `desktop/listening.py`: the microphone, on its own thread, and the detector that notices when
+  someone starts and stops talking (Silero).
+- `desktop/voice.py`: speech to words (Parakeet v2 through sherpa-onnx), with personal words.
+- `desktop/speaking.py`: replies to speech (Supertonic 3 through sherpa-onnx), and the speakers,
+  on their own thread.
+- `desktop/models.py`: finds a pinned model file in the local cache or downloads it once.
 - `desktop/messages.py`: chat list model that reports only the rows that changed.
 - `desktop/system.py`: Windows display preferences that Qt does not report to QML.
 - `desktop/qml/Main.qml`: the window, page switching, and saved interface preferences.
 - `desktop/qml/*Page.qml`: one file per screen. `CameraStage.qml` owns camera capture and
-  preview, `VoiceCapture.qml` owns recording, and `Theme.qml` holds every colour and size.
+  preview, `TalkButton.qml` draws the orb, `GlassPanel.qml` the frosted panels, and `Theme.qml`
+  holds every colour and size.
+- `desktop/qml/fonts/`: the Figtree typeface, and a small icon font built by
+  `scripts/build_icons.py`.
+- `desktop/qml/shaders/`: sources and compiled shaders. Run `scripts/compile_shaders.py` after a
+  change.
 - `desktop/qml/world/`: finished images of the valley, talk button, and shadow, drawn by
   `scripts/render_world.py`. The app only loads them.
 - `api/app.py`: local stateful API used for development contracts.
@@ -52,15 +63,15 @@ stateless cloud API, domain safety, and provider code.
 ## Message flow
 
 1. QML calls `DesktopController.send_message` or finishes a voice recording.
-2. Voice is transcribed locally; the temporary recording is deleted.
+2. Voice is transcribed locally from memory; no recording file exists.
 3. The controller captures only the most recent fresh expression observation and the
    latest check-in as an uncertainty-labelled context summary.
 4. `TherapAIService` runs deterministic input safety, calls the selected chat provider,
    screens the output, and atomically stores the user/assistant pair.
 5. Provider streams are assembled in the service. The UI shows a thinking state until the
    complete reply passes output screening, then shows and persists only that reply.
-6. Text-to-speech reads the final response; starting a recording interrupts speech to
-   avoid recording TherapAI's own output.
+6. If the message was spoken, the final response is read aloud. The microphone is closed while
+   TherapAI speaks, so it never hears itself. Pressing the button interrupts it.
 
 ## Vision flow
 
@@ -102,7 +113,8 @@ and short-lived desktop tokens before cloud persistence is introduced.
 ## Model assets
 
 No model weights belong in the repository. MediaPipe and EmotiEff assets live in user
-caches, and faster-whisper manages its own cache. The voice tone (about 90 MB, Apache-2.0) and
+caches. The speech (Parakeet v2, CC-BY-4.0), pause detector (Silero, MIT), voice (Supertonic 3,
+OpenRAIL-M), voice tone (about 90 MB, Apache-2.0) and
 words (about 125 MB, MIT) models are pinned to a revision and download to the Hugging Face cache
 the first time they are needed. `allow_asset_downloads=False` makes
 offline evaluation fail explicitly when a cache is incomplete.

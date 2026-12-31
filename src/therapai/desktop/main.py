@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from PySide6.QtCore import QCoreApplication, QEvent, QStandardPaths, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PySide6.QtMultimedia import QVideoSink
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -49,6 +49,15 @@ def create_desktop_service() -> tuple[TherapAIService, str]:
     return TherapAIService(repository, provider), provider_label
 
 
+def use_app_font(application: QGuiApplication) -> None:
+    """Use the bundled Figtree typeface everywhere, or keep the system font if it is missing."""
+
+    fonts = Path(__file__).with_name("qml") / "fonts"
+    loaded = [QFontDatabase.addApplicationFont(str(file)) for file in fonts.glob("*.ttf")]
+    if any(number >= 0 for number in loaded):
+        application.setFont(QFont("Figtree", 11))
+
+
 def run() -> None:
     logging.basicConfig(
         level=getattr(
@@ -63,6 +72,7 @@ def run() -> None:
     application = QGuiApplication(sys.argv)
     application.setApplicationName("TherapAI")
     application.setOrganizationName("TherapAI")
+    use_app_font(application)
     # PySide accepts a Python string here at runtime; its current type stub
     # incorrectly declares only buffer-like values for the QML type name.
     qmlRegisterType(

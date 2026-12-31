@@ -36,24 +36,30 @@ def saved_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def no_mood_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never load or download the voice tone and words models during a test."""
-    from therapai.desktop import tone
+def no_models_or_sound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never download a model, open the microphone, or play a sound during a test."""
+    from PySide6.QtMultimedia import QAudioDevice
+
+    from therapai.desktop import listening, models, speaking
 
     def missing(_model: object, _name: str) -> Path:
         raise OSError("Models are not used in tests.")
 
-    monkeypatch.setattr(tone, "model_file", missing)
+    monkeypatch.setattr(models, "model_file", missing)
+    monkeypatch.setattr(listening, "microphone", QAudioDevice)
+    monkeypatch.setattr(speaking, "speakers", QAudioDevice)
 
 
 @pytest.fixture(scope="session", autouse=True)
 def qt_application() -> Iterator[None]:
     """Create one GUI application for the run; a plain QCoreApplication cannot load QML."""
-    from PySide6.QtGui import QFont, QGuiApplication
+    from PySide6.QtGui import QGuiApplication
     from PySide6.QtQuickControls2 import QQuickStyle
+
+    from therapai.desktop.main import use_app_font
 
     QQuickStyle.setStyle("Basic")
     application = QGuiApplication.instance() or QGuiApplication([])
     if isinstance(application, QGuiApplication):
-        application.setFont(QFont("Segoe UI", 9))
+        use_app_font(application)
     yield

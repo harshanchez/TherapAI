@@ -10,8 +10,8 @@ Item {
 
     property bool detailed: false
     readonly property var mood: therapaiController.mood
-    readonly property real reach: width / 2 * (detailed ? 0.76 : 0.84)
-    readonly property real dot: detailed ? 20 : 16
+    readonly property real reach: width / 2 * (detailed ? 0.76 : 0.62)
+    readonly property real dot: detailed ? 18 : 14
     readonly property var sourceColors: ({ "Face": "#f1cfa6", "Voice": "#a9d6c3", "Words": "#b9c9ea" })
 
     function across(value) { return width / 2 + value * reach }
@@ -22,56 +22,76 @@ Item {
 
     Shape {
         anchors.fill: parent
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-            strokeWidth: 1
-            strokeColor: Theme.glassEdge
-            fillGradient: ConicalGradient {
-                centerX: graph.width / 2; centerY: graph.height / 2
-                GradientStop { position: 0; color: "#7fb39a72" }
-                GradientStop { position: 0.125; color: "#99d9a45f" }
-                GradientStop { position: 0.375; color: "#99b8655e" }
-                GradientStop { position: 0.625; color: "#994f7ba6" }
-                GradientStop { position: 0.875; color: "#995c9f7c" }
-                GradientStop { position: 1; color: "#7fb39a72" }
-            }
+        // The curve renderer loses shapes when pages change, so smooth the ordinary one instead.
+        preferredRendererType: Shape.GeometryRenderer
+        layer.enabled: !Theme.plainGraphics
+        layer.samples: 8
+        layer.smooth: true
+
+        component Disc: ShapePath {
+            id: disc
+            property real across: graph.width / 2 - 1
+            strokeWidth: -1
             PathAngleArc {
                 centerX: graph.width / 2; centerY: graph.height / 2
-                radiusX: graph.width / 2 - 1; radiusY: radiusX
+                radiusX: disc.across; radiusY: disc.across
                 startAngle: 0; sweepAngle: 360
             }
         }
-        ShapePath {
-            strokeWidth: -1
+        Disc { // One colour for each direction, brightest at the rim.
+            fillGradient: ConicalGradient {
+                centerX: graph.width / 2; centerY: graph.height / 2
+                GradientStop { position: 0; color: "#c8b083" }
+                GradientStop { position: 0.125; color: "#f3b36c" }
+                GradientStop { position: 0.375; color: "#d8706a" }
+                GradientStop { position: 0.625; color: "#5b86bd" }
+                GradientStop { position: 0.875; color: "#63b396" }
+                GradientStop { position: 1; color: "#c8b083" }
+            }
+        }
+        Disc {
+            across: graph.width / 2 - (graph.detailed ? 4 : 3)
             fillGradient: RadialGradient {
                 centerX: graph.width / 2; centerY: graph.height / 2
                 centerRadius: graph.width / 2
                 focalX: centerX; focalY: centerY
-                GradientStop { position: 0; color: "#f0142127" }
-                GradientStop { position: 1; color: "#30142127" }
+                GradientStop { position: 0; color: "#ff111d22" }
+                GradientStop { position: 0.55; color: "#f5111d22" }
+                GradientStop { position: 1; color: "#a8111d22" }
             }
-            PathAngleArc {
-                centerX: graph.width / 2; centerY: graph.height / 2
-                radiusX: graph.width / 2 - 1; radiusY: radiusX
-                startAngle: 0; sweepAngle: 360
-            }
+        }
+        Disc {
+            across: graph.reach / 2
+            strokeWidth: 1
+            strokeColor: "#1cffffff"
+            fillColor: "transparent"
         }
     }
 
-    component Axis: Rectangle { color: "#42ffffff" }
-    Axis { anchors.centerIn: parent; width: 1; height: graph.reach * (graph.detailed ? 1.7 : 1.36) }
-    Axis { anchors.centerIn: parent; height: 1; width: graph.reach * (graph.detailed ? 1.6 : 1.2) }
+    Image { // The glow around the current guess.
+        Accessible.ignored: true
+        visible: marker.visible
+        width: graph.dot * 5
+        height: width
+        x: marker.x + (marker.width - width) / 2
+        y: marker.y + (marker.height - height) / 2
+        source: "world/glow.png"
+    }
+
+    component Axis: Rectangle { color: "#26ffffff" }
+    Axis { anchors.centerIn: parent; width: 1; height: graph.reach * 1.7 }
+    Axis { anchors.centerIn: parent; height: 1; width: graph.reach * (graph.detailed ? 1.6 : 1.4) }
 
     component Pole: Text {
         color: Theme.ink
         font.pixelSize: graph.detailed ? Theme.caption : 12
-        font.weight: Font.DemiBold
+        font.weight: Font.Medium
         visible: !graph.detailed
     }
-    Pole { text: "Lively"; anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 7 } }
-    Pole { text: "Quiet"; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 7 } }
-    Pole { text: "Low"; anchors { verticalCenter: parent.verticalCenter; left: parent.left; leftMargin: 8 } }
-    Pole { text: "Good"; anchors { verticalCenter: parent.verticalCenter; right: parent.right; rightMargin: 7 } }
+    Pole { text: "Lively"; anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 9 } }
+    Pole { text: "Quiet"; anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 9 } }
+    Pole { text: "Low"; anchors { verticalCenter: parent.verticalCenter; left: parent.left; leftMargin: 11 } }
+    Pole { text: "Good"; anchors { verticalCenter: parent.verticalCenter; right: parent.right; rightMargin: 10 } }
 
     Repeater {
         model: graph.detailed ? graph.mood.places : []
@@ -123,7 +143,6 @@ Item {
         x: graph.across(graph.mood.pleasantness) - width / 2
         y: graph.down(graph.mood.energy) - height / 2
         color: Theme.frameLight
-        border { width: 2; color: Theme.inkOnPearl }
         Behavior on x { enabled: !Theme.reduceMotion; NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
         Behavior on y { enabled: !Theme.reduceMotion; NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
     }

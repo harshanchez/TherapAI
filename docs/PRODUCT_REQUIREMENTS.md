@@ -75,15 +75,18 @@ Acceptance: deterministic fixtures pass for input routing and output screening.
 
 ## PR-05: Local voice conversation
 
-The user shall be able to start/stop a local recording, transcribe English speech with
-faster-whisper, delete the recording, and send the transcript through the same chat path
-as typed text. Starting a recording shall interrupt active TTS to prevent feedback.
+The user shall be able to choose between holding the button to talk and an automatic
+conversation that takes turns by itself. English speech shall be transcribed locally from
+memory, never written to a file, and sent through the same chat path as typed text. Replies to
+spoken messages shall be read aloud in a natural voice the user can choose. The user may list
+names and words to help recognition. The microphone shall be closed while TherapAI speaks, and
+shall never stay open behind another screen or a minimised window.
 
-Implementation: QML recorder in `desktop/qml/`, `desktop/voice.py`, and voice/TTS
-state in `desktop/controller.py`.
+Implementation: `desktop/conversation.py`, `desktop/listening.py`, `desktop/voice.py`,
+`desktop/speaking.py`, `qml/TalkButton.qml`, `qml/VoiceSettings.qml`.
 
-Acceptance: missing/empty recordings fail clearly, successful transcripts dispatch once,
-temporary files are deleted on success/failure, and assistant speech is interrupted.
+Acceptance: silence and failures are explained, successful transcripts dispatch once, leaving
+closes the microphone, and pressing the button interrupts a spoken reply.
 
 ## PR-06: Visible-expression observation
 

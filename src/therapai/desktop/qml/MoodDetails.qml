@@ -1,28 +1,18 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 // The full graph, and what the face, the voice and the words each added to the guess.
-Dialog {
+AppSheet {
     id: details
 
     readonly property var mood: therapaiController.mood
 
-    anchors.centerIn: parent
     width: 860
-    padding: 28
-    modal: true
     title: "How you seem right now"
     onOpened: done.forceActiveFocus()
 
-    background: Rectangle {
-        radius: 22
-        color: Theme.background
-        border { width: 1; color: Theme.glassEdge }
-    }
-    header: null
     contentItem: RowLayout {
         objectName: "moodDetails"
         spacing: 30
@@ -40,7 +30,7 @@ Dialog {
             Layout.alignment: Qt.AlignTop
             spacing: 14
 
-            AppText { heading: true; font.pixelSize: 20; text: details.mood.phrase }
+            AppText { heading: true; font.pixelSize: 22; text: details.mood.phrase }
             AppText { quiet: true; text: details.mood.note }
 
             Repeater {
@@ -73,7 +63,7 @@ Dialog {
 
             AppText {
                 quiet: true
-                text: "This is a guess from what can be seen and heard. It cannot tell how you feel. It is worked out on this PC, kept only while the app is open, and never sent. " + details.mood.moments + " moments so far."
+                text: "This is a guess from what can be seen and heard. It cannot tell how you feel. It is worked out on this PC, kept only while the app is open, and never sent. " + (details.mood.moments === 1 ? "1 moment" : details.mood.moments + " moments") + " so far."
             }
             AppButton {
                 id: done

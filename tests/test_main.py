@@ -26,6 +26,8 @@ class ShortApplication:
 
     def setOrganizationName(self, _name: str) -> None: ...
 
+    def setFont(self, _font: object) -> None: ...
+
     def processEvents(self) -> None:
         QCoreApplication.processEvents()
 

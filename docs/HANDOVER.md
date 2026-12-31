@@ -11,7 +11,7 @@ for current implementation details.
 
 TherapAI is a Python 3.13 native Windows application. PySide6/QML owns presentation,
 local SQLite owns retained history, Gemini is the default configured chat model,
-faster-whisper transcribes locally, MediaPipe supplies face geometry, and EmotiEff ONNX
+Parakeet transcribes and Supertonic speaks locally through sherpa-onnx, MediaPipe supplies face geometry, and EmotiEff ONNX
 supplies visible-expression estimates. The Vercel function is a separate stateless text
 proxy; it never hosts the desktop, models, camera, audio, or local database.
 
@@ -51,7 +51,7 @@ Important local locations:
 - Encryption key: Windows Credential Manager through `keyring`.
 - MediaPipe tasks: TherapAI user cache under `mediapipe/`.
 - EmotiEff model: `%USERPROFILE%\.emotiefflib\`.
-- faster-whisper model: its standard user cache.
+- Speech and voice models: the Hugging Face user cache.
 
 None of these locations belongs in Git or OneDrive project source.
 
@@ -64,7 +64,8 @@ None of these locations belongs in Git or OneDrive project source.
 - `providers/chat.py` owns network/provider behavior and provider failover.
 - `desktop/emotion.py` owns model inference, geometry, quality, and temporal decisions.
 - `desktop/camera.py` owns Windows shared capture and shared preview painting.
-- `desktop/voice.py` owns local transcription only; QML owns recording.
+- `desktop/conversation.py` owns the spoken conversation; `listening.py` the microphone,
+  `voice.py` transcription, and `speaking.py` the voice. QML only presses and releases.
 - `api/cloud.py` owns the deployable stateless chat proxy.
 
 Keep these ownership lines intact. In particular, do not place database, provider, or
@@ -74,8 +75,8 @@ model logic in QML.
 
 - Deterministic safety runs before a provider and screens its final response.
 - User and assistant messages are stored as one pair only after a valid final response.
-- Raw camera frames and audio recordings are temporary and never retained.
-- Voice recording interrupts TTS so the assistant does not transcribe itself.
+- Raw camera frames and audio recordings stay in memory and are never retained.
+- The microphone is closed while the assistant speaks, so it does not transcribe itself.
 - Gemini, or Groq as its backup, receives only text/history and one fresh uncertainty-labelled expression
   snapshot captured immediately before send.
 - Expression output is a visible-expression estimate, not an internal-state claim.

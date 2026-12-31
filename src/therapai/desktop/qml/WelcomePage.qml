@@ -5,15 +5,15 @@ import QtQuick.Layouts
 Item {
     GlassPanel {
         anchors.centerIn: parent
-        width: Math.min(560, parent.width)
-        height: welcome.implicitHeight + 72
+        width: Math.min(580, parent.width)
+        height: welcome.implicitHeight + 80
 
         ColumnLayout {
             id: welcome
-            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 36 }
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 40 }
             spacing: 18
 
-            AppText { heading: true; font.pixelSize: 30; text: "Welcome to TherapAI" }
+            AppText { heading: true; font.pixelSize: 34; text: "Welcome to TherapAI" }
             AppText { text: "A quiet place to talk things through and notice how you are doing." }
             AppText { text: "TherapAI is not a therapist and cannot help in an emergency. If you may be in danger, contact your local emergency number." }
             AppText { quiet: true; text: "Your history is encrypted on this PC. Messages you send are answered by Gemini, a Google service, unless you choose offline chat in Settings." }

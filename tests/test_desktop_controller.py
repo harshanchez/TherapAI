@@ -19,20 +19,6 @@ from therapai.providers.chat import DeterministicWellbeingResponder
 from therapai.security.encryption import TextCipher
 
 
-class FakeSpeech:
-    spoken: list[str]
-
-    def __init__(self) -> None:
-        self.spoken = []
-        self.stop_count = 0
-
-    def say(self, content: str) -> None:
-        self.spoken.append(content)
-
-    def stop(self) -> None:
-        self.stop_count += 1
-
-
 def make_controller(tmp_path: Path) -> tuple[DesktopController, TherapAIService]:
     if QCoreApplication.instance() is None:
         QCoreApplication([])
@@ -43,36 +29,33 @@ def make_controller(tmp_path: Path) -> tuple[DesktopController, TherapAIService]
     return DesktopController(service), service
 
 
-def test_voice_originated_reply_is_spoken(tmp_path: Path) -> None:
+def test_only_replies_to_spoken_messages_are_read_aloud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     controller, service = make_controller(tmp_path)
-    controller._speech.stop()
-    speech = FakeSpeech()
-    controller._speech = speech  # type: ignore[assignment]
-    controller._speak_next_reply = True
+    spoken: list[str] = []
+    monkeypatch.setattr(controller._voice._speaker, "say", lambda text, _voice: spoken.append(text))
 
-    controller._apply_chat_result("I am here with you.", "", False)
+    controller._apply_chat_result("A reply to typing.", "", False)
+    controller._voice._speak_next = True
+    controller._apply_chat_result("A reply to talking.", "", False)
 
-    assert speech.spoken == ["I am here with you."]
+    assert spoken == ["A reply to talking."]
     controller.close()
     service.close()
 
 
-def test_starting_voice_recording_interrupts_tts_before_capture(tmp_path: Path) -> None:
+def test_deleting_everything_also_removes_the_personal_words(
+    tmp_path: Path, saved_settings: QSettings
+) -> None:
     controller, service = make_controller(tmp_path)
-    controller._speech.stop()
-    speech = FakeSpeech()
-    controller._speech = speech  # type: ignore[assignment]
-    controller._speaking_reply = True
-    controller._speak_next_reply = True
-
-    controller.set_voice_active(True)
-
-    assert speech.stop_count == 1
-    assert controller._speaking_reply is False
-    assert controller._speak_next_reply is False
-    assert "Recording locally" in controller._voice_status
+    controller._voice.set_words("Aarav")
+    controller.delete_all_data()
     controller.close()
     service.close()
+    saved_settings.sync()
+    assert controller._voice._words == ""
+    assert not saved_settings.contains("voice/words")
 
 
 def test_shared_camera_failure_does_not_fall_back_to_competing_qt_camera(
@@ -712,21 +695,6 @@ def test_deleting_all_data_clears_the_displayed_chat(tmp_path: Path) -> None:
 
     assert displayed_messages(controller) == []
     controller.close()
-    service.close()
-
-
-def test_recording_starts_loading_the_speech_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    controller, service = make_controller(tmp_path)
-    loads: list[str] = []
-    monkeypatch.setattr(controller._transcriber, "preload", lambda: loads.append("load"))
-
-    controller.set_voice_active(True)
-    controller.set_voice_active(False)
-    controller.close()
-
-    assert loads == ["load"]
     service.close()
 
 

@@ -12,7 +12,7 @@ Rectangle {
     z: 1
     visible: shown
     color: "transparent"
-    radius: Theme.radius + 3
+    radius: (parent.radius ?? Theme.radius) + 3
     border.color: Theme.ink
     border.width: 2
 

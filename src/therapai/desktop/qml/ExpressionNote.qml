@@ -11,12 +11,13 @@ GlassPanel {
     signal guideRequested()
 
     casting: false
-    radius: 16
-    implicitHeight: content.implicitHeight + 28
+    overCamera: true
+    radius: 20
+    implicitHeight: content.implicitHeight + 30
 
     ColumnLayout {
         id: content
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
         spacing: 4
 
         AppText {

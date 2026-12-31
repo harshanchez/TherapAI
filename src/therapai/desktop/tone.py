@@ -9,7 +9,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-SAMPLE_RATE = 16_000
+from therapai.desktop import models
+from therapai.desktop.voice import SAMPLE_RATE
+
 SHORTEST_SPEECH_SECONDS = 0.8
 # Longer recordings cost memory quickly, and the latest words matter most.
 LONGEST_SPEECH_SECONDS = 8
@@ -31,18 +33,6 @@ WORDS_LABELS = (
 )  # fmt: skip
 
 
-def model_file(model: tuple[str, str], name: str) -> Path:
-    """Return a pinned model file, downloading it the first time."""
-
-    from huggingface_hub import hf_hub_download  # type: ignore[reportMissingImports]
-
-    repository, revision = model
-    try:
-        return Path(hf_hub_download(repository, name, revision=revision, local_files_only=True))
-    except Exception:
-        return Path(hf_hub_download(repository, name, revision=revision))
-
-
 def _open_model(path: Path) -> Any:
     import onnxruntime as ort  # type: ignore[reportMissingImports]
 
@@ -53,12 +43,6 @@ def _open_model(path: Path) -> Any:
     # Hand memory back after each reading instead of keeping the largest amount ever used.
     options.enable_cpu_mem_arena = False
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
-
-
-def read_samples(audio_path: str) -> Any:
-    from faster_whisper.audio import decode_audio  # type: ignore[reportMissingImports]
-
-    return decode_audio(audio_path, sampling_rate=SAMPLE_RATE)
 
 
 def voice_features(samples: Any) -> dict[str, float]:
@@ -111,7 +95,7 @@ class VoiceToneReader:
 
     def load(self) -> Any:
         if self._session is None:
-            self._session = _open_model(model_file(VOICE_MODEL, "onnx/model_q4.onnx"))
+            self._session = _open_model(models.model_file(VOICE_MODEL, "onnx/model_q4.onnx"))
         return self._session
 
     def read(self, samples: Any) -> dict[str, float]:
@@ -137,10 +121,10 @@ class WordsReader:
             from tokenizers import Tokenizer  # type: ignore[reportMissingImports]
 
             self._tokenizer = Tokenizer.from_file(
-                str(model_file(WORDS_MODEL, "onnx/tokenizer.json"))
+                str(models.model_file(WORDS_MODEL, "onnx/tokenizer.json"))
             )
             self._tokenizer.enable_truncation(self.LONGEST)
-            self._session = _open_model(model_file(WORDS_MODEL, "onnx/model_quantized.onnx"))
+            self._session = _open_model(models.model_file(WORDS_MODEL, "onnx/model_quantized.onnx"))
         return self._session
 
     def read(self, text: str) -> dict[str, float]:

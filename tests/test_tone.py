@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-import wave
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -141,26 +140,9 @@ def test_a_missing_model_leaves_the_other_readings_alone(
     def missing(_model: object, _name: str) -> Path:
         raise OSError("offline")
 
-    monkeypatch.setattr(tone, "model_file", missing)
+    monkeypatch.setattr(tone.models, "model_file", missing)
     tracker._words_reader = tone.WordsReader()
     tracker.face({"happiness": 1.0})
     tracker.said("hello")
     settle()
     assert tracker.phrase == "You seem cheerful"
-
-
-def test_a_real_recording_can_be_opened(tmp_path: Path) -> None:
-    """The speech library and its audio decoder are updated separately and can stop matching."""
-    recording = tmp_path / "voice.wav"
-    with wave.open(str(recording), "wb") as file:
-        file.setnchannels(2)
-        file.setsampwidth(2)
-        file.setframerate(44_100)
-        moments = np.arange(44_100) / 44_100
-        sound = (8_000 * np.sin(2 * np.pi * 220 * moments)).astype("int16")
-        file.writeframes(np.repeat(sound, 2).tobytes())
-
-    samples = tone.read_samples(str(recording))
-
-    assert len(samples) == pytest.approx(tone.SAMPLE_RATE, rel=0.02)
-    assert tone.voice_features(samples)["pitch_hz"] == pytest.approx(220, rel=0.03)

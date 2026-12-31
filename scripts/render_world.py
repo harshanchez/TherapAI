@@ -31,9 +31,9 @@ def colour(value: str) -> Array:
     return np.array([int(value[i : i + 2], 16) / 255 for i in (1, 3, 5)], np.float32)
 
 
-SKY_TOP, SKY_MIDDLE = colour("#24424f"), colour("#7fa3a4")
-SKY_LOW, SUNLIGHT = colour("#f1cfa6"), colour("#ffe2b8")
-SHADE, MEADOW, ROCK = colour("#17343a"), colour("#5f7f58"), colour("#6f7f80")
+SKY_TOP, SKY_MIDDLE = colour("#081319"), colour("#2c5862")
+SKY_LOW, SUNLIGHT = colour("#e8a273"), colour("#ffc48d")
+SHADE, MEADOW, ROCK = colour("#071519"), colour("#1f3b42"), colour("#33474f")
 
 
 def smooth(low: float, high: float, value: Array) -> Array:
@@ -91,14 +91,21 @@ def ground(x: Array, z: Array) -> Array:
 def sky() -> Array:
     row, column = np.mgrid[0:HEIGHT, 0:WIDTH].astype(np.float32)
     height = np.clip(1 - row / HORIZON, 0, 1)[..., None]
-    picture = SKY_LOW + (SKY_MIDDLE - SKY_LOW) * smooth(0.0, 0.42, height)
+    picture = SKY_LOW + (SKY_MIDDLE - SKY_LOW) * smooth(-0.04, 0.46, height)
     picture = picture + (SKY_TOP - picture) * smooth(0.36, 1.0, height)
     streaks = rough(column / 520, row / 60 + column / 2600, 12, 6)
-    cloud = smooth(0.50, 0.86, streaks) * smooth(0.02, 0.25, height[..., 0]) * 0.55
-    picture = picture + (colour("#f6dcc0") - picture) * cloud[..., None]
+    cloud = smooth(0.50, 0.86, streaks) * smooth(0.02, 0.25, height[..., 0]) * 0.5
+    picture = picture + (colour("#c98a6e") - picture) * cloud[..., None]
     away = np.hypot(column - SUN_X, (row - HORIZON + 120) * 1.15)
-    picture = picture + (SUNLIGHT - picture) * (np.exp(-away / 330) * 0.85)[..., None]
-    return picture + (colour("#fff6e4") - picture) * smooth(39, 35, away)[..., None]
+    picture = picture + (SUNLIGHT - picture) * (np.exp(-away / 300) * 0.8)[..., None]
+    random = np.random.default_rng(3)
+    stars = np.zeros((HEIGHT, WIDTH), np.float32)
+    for _ in range(420):
+        x, y = int(random.integers(2, WIDTH - 2)), int(random.triangular(0, 0, HORIZON * 0.75))
+        cv2.circle(stars, (x, y), int(random.integers(1, 3)), float(random.uniform(0.15, 0.85)), -1, cv2.LINE_AA)
+    stars = cv2.GaussianBlur(stars, (0, 0), 0.8) * (1 - cloud) * smooth(0.25, 0.8, height[..., 0])
+    picture = picture + (colour("#f4ead9") - picture) * stars[..., None]
+    return picture + (colour("#ffe3bd") - picture) * smooth(39, 35, away)[..., None]
 
 
 def tree_shape(seed: int) -> Array:
@@ -137,14 +144,16 @@ def layer(near: float, far: float, trees: list[Array], random: np.random.Generat
         land = shade + (SUNLIGHT * cover * 1.9 - shade) * (light**1.2)[:, None] * 0.85
         ripple = noise(x / (z * 0.05), np.full_like(x, np.log(z) * 130), 40)
         glint = np.exp(-np.abs(column - SUN_X) / (60 + 16000 / z)) * smooth(0.25, 0.85, ripple)
-        lake = colour("#54797f") + (SKY_LOW - colour("#54797f")) * smooth(250, 2600, depth)[:, None]
+        lake = colour("#122c35") + (SKY_LOW - colour("#122c35")) * smooth(500, 3000, depth)[:, None]
         lake = lake * (0.90 + 0.14 * ripple[:, None])
         lake = lake + (SUNLIGHT - lake) * glint[:, None] * 0.9
         surface = np.where(water[:, None], lake, land)
-        toward = np.exp(-np.abs(column - SUN_X) / 520)[:, None]
-        air = colour("#93b0ae") + (SKY_LOW - colour("#93b0ae")) * toward
+        toward = np.exp(-np.abs(column - SUN_X) / 430)[:, None]
+        air = colour("#35606a") + (SKY_LOW - colour("#35606a")) * toward
         # Mist gathers low in the valley and thins with height.
         haze = 1 - np.exp(-z / 7600 - (z / 3600) * np.exp(-np.maximum(height, 0) / 260))
+        # A sheet of mist lies over the far end of the lake.
+        haze = haze + 0.62 * np.exp(-((np.log(z / 3100) / 0.42) ** 2) - np.maximum(height, 0) / 90)
         surface = surface + (air - surface) * np.clip(haze, 0, 0.92)[:, None]
         edge = HORIZON + (EYE - np.maximum(height, 0)) * FOCAL / z
 
@@ -188,7 +197,7 @@ def stamp(picture: Array, shape: Array, x: int, base: int, tint: Array) -> None:
     part = shape[y0 - top : y1 - top, x0 - left : x1 - left, None]
     # Sunlight catches the side of each tree that faces the sun.
     side = np.linspace(-1, 1, width, dtype=np.float32)[x0 - left : x1 - left]
-    lit = np.clip(side if x < SUN_X else -side, 0, 1)[None] * 0.16
+    lit = np.clip(side if x < SUN_X else -side, 0, 1)[None] * 0.10
     under(picture[y0:y1, x0:x1], tint + (SUNLIGHT - tint) * lit[..., None], part)
 
 
@@ -253,6 +262,35 @@ def save(picture: Array, name: str, quality: int = 90) -> None:
     cv2.imwrite(str(OUTPUT / name), cv2.cvtColor(encoded, code), options)
 
 
+def frost() -> None:
+    """The whole view, blurred and darkened. Panels show their part of it, like frosted glass."""
+    view = np.zeros((SHIPPED[1], SHIPPED[0], 3), np.float32)
+    for name in ("sky", *LAYERS):
+        painted = cv2.imread(str(OUTPUT / f"{name}.webp"), cv2.IMREAD_UNCHANGED)
+        assert painted is not None
+        part = painted.astype(np.float32) / 255
+        opacity = part[..., 3:] if part.shape[2] == 4 else np.ones_like(part[..., :1])
+        view = view * (1 - opacity) + part[..., :3] * opacity
+    small = cv2.resize(view, (480, 300), interpolation=cv2.INTER_AREA)
+    blurred = cv2.GaussianBlur(small, (0, 0), 11).astype(np.float32)
+    # A little richer than the view itself, because blurring dulls colour.
+    grey = blurred.mean(axis=2, keepdims=True)
+    blurred = np.clip(grey + (blurred - grey) * 1.35, 0, 1)
+    cv2.imwrite(
+        str(OUTPUT / "frost.webp"), (blurred * 255 + 0.5).astype(np.uint8), [cv2.IMWRITE_WEBP_QUALITY, 95]
+    )
+
+
+def glow() -> None:
+    """The soft light around the dot on the mood graph."""
+    y, x = np.mgrid[-1:1:96j, -1:1:96j]
+    strength = np.clip(1 - np.hypot(x, y), 0, 1) ** 2 * 0.75
+    picture = np.zeros((96, 96, 4), np.float32)
+    picture[..., :3] = np.array([154, 203, 255]) / 255  # Blue, green, red: the app's warm accent.
+    picture[..., 3] = strength
+    cv2.imwrite(str(OUTPUT / "glow.png"), (picture * 255 + 0.5).astype(np.uint8))
+
+
 def main() -> None:
     OUTPUT.mkdir(exist_ok=True)
     random = np.random.default_rng(7)
@@ -260,8 +298,10 @@ def main() -> None:
     save(sky(), "sky.webp")
     for name, (near, far) in LAYERS.items():
         save(layer(near, far, trees, random), f"{name}.webp", 86)
+    frost()
     save(pearl(), "pearl.webp", 95)
     save(shadow(256, 64, 26, 0.62), "shadow.png")
+    glow()
 
 
 if __name__ == "__main__":

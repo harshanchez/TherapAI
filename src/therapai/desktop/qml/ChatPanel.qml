@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 GlassPanel {
@@ -23,37 +24,59 @@ GlassPanel {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 20
-        spacing: 14
+        anchors.margins: 18
+        anchors.bottomMargin: 14
+        spacing: 12
 
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             MessageList { anchors.fill: parent }
         }
-        AppTextArea {
-            id: input
+        // The box and its button share one rounded field.
+        Rectangle {
             Layout.fillWidth: true
-            Layout.minimumHeight: 48
-            Layout.maximumHeight: 132
-            inputName: "chatInput"
-            label: "Message"
-            placeholder: "Write a message"
-            enterSubmits: true
-            nextInTabOrder: sendButton
-            onSubmitted: chat.send()
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 14
-            StatusLine {}
-            AppButton {
+            Layout.preferredHeight: Math.max(52, Math.min(136, input.implicitHeight + 4))
+            radius: 26
+            color: Theme.well
+            border.color: input.inputFocused ? Theme.accent : Theme.controlStroke
+            border.width: input.inputFocused ? 2 : 1
+
+            AppTextArea {
+                id: input
+                anchors { fill: parent; margins: 2; rightMargin: 52 }
+                framed: false
+                inputName: "chatInput"
+                label: "Message"
+                placeholder: "Write a message"
+                enterSubmits: true
+                nextInTabOrder: sendButton
+                onSubmitted: chat.send()
+            }
+            Button {
                 id: sendButton
-                kind: "primary"
+                anchors { right: parent.right; bottom: parent.bottom; margins: 6 }
+                width: 40
+                height: 40
+                padding: 0
+                hoverEnabled: true
                 text: "Send"
                 enabled: !therapaiController.is_thinking
                 onClicked: chat.send()
+                contentItem: Item {
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "send"
+                        color: sendButton.enabled ? Theme.inkOnAccent : Theme.muted
+                    }
+                }
+                background: Rectangle {
+                    radius: height / 2
+                    color: !sendButton.enabled ? Theme.raised : sendButton.hovered ? Theme.accentHover : Theme.accent
+                    FocusRing { control: sendButton }
+                }
             }
         }
+        StatusLine { Layout.leftMargin: 8; font.pixelSize: 12; visible: text !== "" }
     }
 }

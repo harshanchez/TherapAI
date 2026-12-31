@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import threading
-from pathlib import Path
 
+import numpy as np
 import pytest
-from PySide6.QtCore import QObject, QPointF, QSettings, Qt
-from PySide6.QtMultimedia import QMediaRecorder
+from PySide6.QtCore import QPointF, QSettings, Qt
 from PySide6.QtQuick import QQuickItem
 from test_interface import (
     CHECK_IN,
@@ -34,25 +33,9 @@ def activate(interface: Interface, item: QQuickItem) -> None:
     interface.press(Qt.Key.Key_Space)
 
 
-def recorder(interface: Interface) -> QMediaRecorder:
-    session = interface.window.findChild(QObject, "audioSession")
-    assert session is not None
-    found = session.property("recorder")
-    assert isinstance(found, QMediaRecorder)
-    return found
-
-
-def begin_fake_recording(interface: Interface, path: Path) -> None:
-    """Put the page in its recording state without opening a microphone."""
-    path.write_bytes(b"voice")
-    interface.voice.setProperty("pendingPath", str(path))
-    interface.voice.setProperty("recording", True)
-    interface.settle()
-
-
 def test_choosing_the_open_page_again_keeps_it_highlighted(interface: Interface) -> None:
     interface.show(CHECK_IN)
-    current = button(interface, "Check in")
+    current = interface.named("choice-Page-Check in")
     activate(interface, current)
     assert interface.window.property("currentPage") == CHECK_IN
     assert current.property("checked") is True
@@ -84,47 +67,93 @@ def test_message_comes_back_when_the_chat_service_fails(
     assert box.property("text") == "Something I took time to write"
 
 
-def test_recorder_failure_ends_the_recording_and_deletes_the_file(
-    interface: Interface, tmp_path: Path
-) -> None:
-    recording = tmp_path / "voice.wav"
-    begin_fake_recording(interface, recording)
-    recorder(interface).errorOccurred.emit(
-        QMediaRecorder.Error.ResourceError, "The microphone was unplugged."
-    )
-    interface.settle(300)
-    assert interface.voice.property("recording") is False
-    assert not recording.exists()
+def test_microphone_failure_is_explained(interface: Interface) -> None:
+    interface.show(TALK)
+    interface.talk()
+    interface.voice._listener.failed.emit("The microphone was unplugged.")
+    interface.settle()
+    assert interface.voice.property("microphone_on") is False
+    assert interface.named("voiceStatus").property("text") == "The microphone was unplugged."
 
 
-def test_recording_can_be_stopped_while_a_reply_is_on_its_way(
-    interface: Interface, tmp_path: Path
-) -> None:
-    begin_fake_recording(interface, tmp_path / "voice.wav")
+def test_microphone_can_be_stopped_while_a_reply_is_on_its_way(interface: Interface) -> None:
+    interface.talk()
     interface.controller._is_thinking = True
     interface.controller.state_changed.emit()
     interface.settle()
     assert interface.named("voiceButton").isEnabled()
 
 
-def test_recording_is_deleted_when_it_may_not_be_sent(
-    interface: Interface, tmp_path: Path
-) -> None:
-    recording = tmp_path / "voice.wav"
-    recording.write_bytes(b"voice")
-    interface.controller.set_age_confirmed(False)
-    interface.controller.finish_voice_recording(str(recording))
-    assert not recording.exists()
+@pytest.mark.parametrize("leave", ["other page", "close"])
+def test_microphone_closes_when_the_conversation_is_left(interface: Interface, leave: str) -> None:
+    interface.show(TALK)
+    interface.talk()
+    assert interface.voice._listener.on
+    if leave == "close":
+        interface.window.close()
+        interface.settle()
+    else:
+        interface.show(HISTORY)
+    assert not interface.voice._listener.on
 
 
-def test_closing_the_window_deletes_an_unfinished_recording(
-    interface: Interface, tmp_path: Path
+def test_way_of_talking_can_be_changed_in_both_places(
+    interface: Interface, saved_settings: QSettings
 ) -> None:
-    recording = tmp_path / "voice.wav"
-    begin_fake_recording(interface, recording)
-    interface.window.close()
-    interface.settle(300)
-    assert not recording.exists()
+    interface.show(TALK)
+    assert interface.named("voiceButton").property("text") == "Talk"
+    activate(interface, interface.named("choice-How to talk-Automatic"))
+    assert interface.named("voiceButton").property("text") == "Start"
+    assert not interface.voice._listener.on, "choosing must not open the microphone"
+    interface.show(SETTINGS)
+    assert interface.named("choice-How to talk, setting-Automatic").property("checked") is True
+    activate(interface, interface.named("choice-How to talk, setting-Hold to talk"))
+    interface.show(TALK)
+    assert interface.named("voiceButton").property("text") == "Talk"
+    saved_settings.sync()
+    assert saved_settings.value("voice/automatic", True, type=bool) is False
+
+
+def test_voice_can_be_chosen_and_is_played(
+    interface: Interface, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    played: list[int] = []
+    monkeypatch.setattr(interface.voice._speaker, "say", lambda _text, voice: played.append(voice))
+    interface.show(SETTINGS)
+    activate(interface, interface.named("choice-Voice-Voice 3"))
+    assert played == [2]
+    assert interface.voice.property("voice") == 2
+
+
+def test_personal_words_are_saved_and_deleted_with_everything_else(interface: Interface) -> None:
+    interface.show(SETTINGS)
+    box = interface.named("personalWords")
+    box.setProperty("text", "Aarav, Tanvi")
+    activate(interface, interface.named("saveWords"))
+    assert interface.voice.property("words") == "Aarav, Tanvi"
+    interface.controller.delete_all_data()
+    interface.settle()
+    assert interface.voice.property("words") == ""
+    assert box.property("text") == ""
+
+
+@pytest.mark.parametrize("name", ["voiceChoice", "talkModeSetting"])
+def test_chosen_option_is_highlighted_when_a_page_first_opens(
+    interface: Interface, name: str
+) -> None:
+    interface.show(SETTINGS)
+    highlight = next(
+        item
+        for item in interface.items()
+        if item.objectName() == "highlight" and item.parentItem() is interface.named(name)
+    )
+    assert highlight.isVisible()
+    assert highlight.width() > 60
+
+
+def test_drawing_without_a_graphics_card_uses_the_plain_look(interface: Interface) -> None:
+    # The tests draw without one, where the button and panels would otherwise be invisible.
+    assert interface.theme("plainGraphics") is True
 
 
 def test_voice_message_is_not_lost_when_a_reply_is_on_its_way(interface: Interface) -> None:
@@ -200,15 +229,20 @@ def test_conversation_can_be_scrolled_from_the_keyboard(interface: Interface) ->
     assert messages.property("contentY") < end
 
 
-@pytest.mark.parametrize("name", ["checkInText", "expressionText"])
-def test_long_history_wraps_inside_its_card(interface: Interface, name: str) -> None:
+def test_long_history_wraps_inside_its_card(interface: Interface) -> None:
+    interface.controller._service.create_check_in(3, 2, 4, "a long line of notes " * 30)
+    interface.controller.state_changed.emit()
     interface.show(HISTORY, MINIMUM_SIZE)
-    text = interface.named(name)
+    text = interface.named("expressionText")
     text.setProperty("text", "a long line of recorded history " * 30)
     interface.settle()
-    card = text.parentItem().parentItem()
-    assert text.width() <= card.width()
-    assert text.property("lineCount") > 1
+    note = next(
+        item for item in interface.items() if "line of notes" in str(item.property("text"))
+    )
+    for item in (text, note):
+        card = item.parentItem().parentItem()
+        assert item.width() <= card.width()
+        assert item.property("lineCount") > 1
 
 
 def test_whole_status_message_can_be_read(interface: Interface) -> None:
@@ -248,8 +282,9 @@ def test_check_in_is_saved_with_the_words_that_were_chosen(interface: Interface)
     saved = interface.controller._service.list_check_ins()
     assert [(item.mood, item.energy, item.stress) for item in saved] == [(4, 2, 1)]
     interface.show(HISTORY)
-    shown = interface.named("checkInText").property("text")
-    assert "Mood good" in shown and "Energy low" in shown and "Stress calm" in shown
+    shown = [str(item.property("text")) for item in interface.items() if item.isVisible()]
+    for name, word in (("Mood", "Good"), ("Energy", "Low"), ("Stress", "Calm")):
+        assert shown.count(name) == 1 and word in shown
 
 
 def test_unfinished_check_in_is_not_saved_as_a_guess(interface: Interface) -> None:
@@ -272,7 +307,8 @@ def test_saved_check_in_leaves_a_blank_form(interface: Interface) -> None:
     chosen = [
         item
         for item in interface.items()
-        if item.objectName().startswith("choice-") and item.property("checked")
+        if item.objectName().startswith(("choice-Mood", "choice-Energy", "choice-Stress"))
+        and item.property("checked")
     ]
     assert chosen == []
 
@@ -342,7 +378,7 @@ def test_each_page_starts_without_an_old_message(interface: Interface) -> None:
     interface.controller._status = "Answered by Gemini Helium. Saved on this PC."
     interface.controller.state_changed.emit()
     interface.show(TALK)
-    activate(interface, button(interface, "Check in"))
+    activate(interface, interface.named("choice-Page-Check in"))
     assert interface.named("statusText").property("text") == ""
 
 
@@ -367,9 +403,9 @@ def test_talk_button_is_the_largest_button(interface: Interface) -> None:
 def test_recording_note_does_not_cover_the_expression_note(interface: Interface) -> None:
     controller = interface.controller
     controller._camera_live = True
-    controller._voice_status = "Recording locally"
     controller.state_changed.emit()
     interface.show(TALK, MINIMUM_SIZE)
+    interface.talk()
     assert interface.named("voiceNote").isVisible()
     assert not interface.named("expressionNote").isVisible()
 
@@ -475,18 +511,16 @@ def test_turning_the_camera_off_takes_the_face_out_of_the_guess(interface: Inter
     assert interface.controller._mood.known is False
 
 
-def test_voice_is_read_for_tone_and_the_file_is_still_deleted(
-    interface: Interface, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_spoken_message_is_also_read_for_its_tone(
+    interface: Interface, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from therapai.desktop import controller as module
-
-    recording = tmp_path / "therapai-voice-1.wav"
-    recording.write_bytes(b"voice")
     heard: list[object] = []
-    monkeypatch.setattr(interface.controller._transcriber, "transcribe", lambda _path: "I'm fine")
-    monkeypatch.setattr(module, "read_samples", lambda path: f"samples of {Path(path).name}")
     monkeypatch.setattr(interface.controller._mood, "heard", heard.append)
-    interface.controller.finish_voice_recording(str(recording))
-    interface.settle(400)
-    assert heard == ["samples of therapai-voice-1.wav"]
-    assert not recording.exists()
+    monkeypatch.setattr(interface.voice._transcriber, "transcribe", lambda *_: "I'm fine")
+    interface.voice.recorded.disconnect()
+    interface.voice.recorded.connect(interface.controller._mood.heard)
+    samples = np.zeros(16_000, dtype="float32")
+    interface.voice._on_message(samples)
+    interface.settle(300)
+    assert len(heard) == 1 and heard[0] is samples
+    assert ("user", "I'm fine") in interface.controller._history

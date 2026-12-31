@@ -24,8 +24,12 @@ ApplicationWindow {
     Behavior on lookX { enabled: !root.reduceMotion; SmoothedAnimation { velocity: -1; duration: 420 } }
     Behavior on lookY { enabled: !root.reduceMotion; SmoothedAnimation { velocity: -1; duration: 420 } }
 
-    onCurrentPageChanged: therapaiController.clear_status()
-    onClosing: voice.abandon()
+    onCurrentPageChanged: {
+        therapaiController.clear_status()
+        therapaiController.voice.leave()
+    }
+    onClosing: therapaiController.voice.leave()
+    onVisibilityChanged: if (visibility === Window.Minimized) therapaiController.voice.leave()
     onActiveFocusItemChanged: KeyScroll.reveal(activeFocusItem)
 
     Settings {
@@ -36,14 +40,15 @@ ApplicationWindow {
     }
     Binding { target: Theme; property: "reduceMotion"; value: root.reduceMotion }
 
-    VoiceCapture { id: voice }
     DeleteDialog { id: deleteDialog }
     ExpressionGuide { id: expressionGuide }
     MoodDetails { id: moodDetails }
 
     Item {
+        id: everything
         anchors.fill: parent
 
+        Binding { target: Theme; property: "plainGraphics"; value: everything.GraphicsInfo.api === GraphicsInfo.Software }
         HoverHandler { id: pointer }
 
         World {
@@ -54,19 +59,18 @@ ApplicationWindow {
 
         NavBar {
             id: nav
-            anchors { left: parent.left; top: parent.top; leftMargin: 28; topMargin: 20 }
+            anchors { left: parent.left; top: parent.top; leftMargin: 24; topMargin: 18 }
             visible: therapaiController.age_confirmed
             currentPage: root.currentPage
             onPageChosen: page => root.currentPage = page
         }
 
         StackLayout {
-            anchors { fill: parent; margins: 28; topMargin: 92 }
+            anchors { fill: parent; margins: 24; topMargin: 90 }
             visible: therapaiController.age_confirmed
             currentIndex: root.currentPage
 
             TalkPage {
-                voice: voice
                 lookX: root.lookX
                 lookY: root.lookY
                 showOutline: preferences.showOutline

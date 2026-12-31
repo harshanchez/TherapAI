@@ -1,6 +1,6 @@
 # TherapAI project status
 
-Last code audit: 30 December 2026.
+Last code audit: 31 December 2026.
 
 ## Working and covered by automated tests
 
@@ -12,8 +12,17 @@ Last code audit: 30 December 2026.
   provider responses held until output screening passes,
   bounded continuations, conversation history, and a built-in greeting that uses no chat request.
 - Explicit local mode with Ollama discovery and bounded development fallback.
-- Local voice transcription boundary, temporary-file deletion, TTS interruption when
-  recording starts, and transcript-to-chat dispatch.
+- Two ways of talking, chosen on the Talk screen or in Settings. **Hold to talk**: hold the
+  button and let go to send; a quick press keeps listening until the next press. **Automatic**:
+  press once, then a message is sent after a 1.5-second pause and listening resumes after each
+  reply. Automatic listening ends with End, on leaving the Talk screen, on minimising, or after
+  two quiet minutes. The microphone is closed while TherapAI thinks and speaks.
+- Speech is turned into words on this PC by NVIDIA Parakeet v2. On public recordings it got
+  11.0% of words wrong in Indian English and 16.1% in other accents; the previous Whisper
+  `tiny.en` got 22.9% and 30.1%. A personal list of names and words, set in Settings, guides it.
+- Replies are spoken by a local neural voice, Supertonic 3, with five female voices to choose
+  from. Phone and emergency numbers are read digit by digit.
+- Voice recordings exist only in memory. The voice models are unloaded after five idle minutes.
 - MediaPipe geometry and quality measurements, EmotiEff EfficientNet-B2 ONNX expression
   inference (labels only, no valence/arousal), temporal smoothing, hysteresis, unknown state, persistence,
   correction, and personal calibration.
@@ -29,9 +38,10 @@ Last code audit: 30 December 2026.
   is retried once. A rate limit or timeout (8 seconds for the first model, 12 for a backup)
   is not retried; the next model answers. The interface names the model that answered.
 - The Talk screen gives most of the window to the camera, with a smaller chat on its right
-  and one large talk button. It floats in front of a valley drawn in depth layers that
-  shift with the pointer. The camera view itself stays flat and still, and nothing moves
-  while nothing is happening.
+  and one large talk button, an orb that moves with the person's voice and with its own. It
+  floats in front of a dusk valley drawn in depth layers that shift with the pointer. The camera
+  view itself stays flat and still, and nothing moves while nothing is happening. Without a
+  graphics card, plain versions of the orb and the frosted panels are drawn instead.
 - Prototype mood graph at the top of the Talk screen: two lines (low to good, quiet to
   lively) with a moving dot. It combines the expression, the tone of a voice message
   (a local four-label model plus loudness, pitch and pauses against the person's own earlier
@@ -47,8 +57,8 @@ Last code audit: 30 December 2026.
 - Check-ins use five worded answers for mood, energy, and stress. An unfinished check-in is
   not saved. The face outline over the camera picture is optional and off by default.
 - A message that cannot be sent, or whose reply fails, returns to the message box.
-- An abandoned, failed, or ineligible voice recording is deleted, including when the app
-  closes mid-recording. Recordings left by a crash are deleted at the next start.
+- Leaving a conversation closes the microphone and forgets the unfinished message. Recording
+  files left by an older version are deleted at the next start.
 - A reply that is still on its way when all local data is deleted is discarded.
 - Live expression analysis bounds the input frame's long edge to 640px, samples at
   roughly 1.5 FPS, and refreshes hand landmarks every second analysis frame. Face mesh,
@@ -59,8 +69,8 @@ Last code audit: 30 December 2026.
   despite receiving every sink event.
 - The live shared-camera view performs a bounded, reduced-resolution, in-memory pixel
   integrity check and reports whether rendered video variation is actually visible.
-- The chat list adds or updates only the messages that changed, the cached speech model
-  loads while the user is still recording, and MediaPipe loads without importing Matplotlib.
+- The chat list adds or updates only the messages that changed, the speech model
+  loads while the user is still talking, and MediaPipe loads without importing Matplotlib.
 - Offscreen checks of the real QML interface: every control is reachable at the minimum
   window size, works from the keyboard with visible focus, and has a screen-reader name;
   text is at least 12px; control outlines meet 3:1 contrast; and endless animations stop
@@ -90,8 +100,21 @@ chat messages. The desktop no longer offers it.
 
 The new Talk screen was checked in rendered pictures, with a drawn stand-in for the camera.
 A real webcam delivered live 1280x720 pictures through the start-up code on 31 December
-2026, at about 10 a second. The picture on screen, a real microphone, and the frame rate
-while the pointer moves have not been checked.
+2026, at about 10 a second. The picture on screen and the frame rate while the pointer moves
+have not been checked.
+
+The voice path was run with the real models, recorded speech, and silent playback. The real
+microphone was opened twice and delivered sound, which was discarded unread. Nobody has yet
+spoken to the app through a microphone, and no person has judged the voices. Automatic mode's
+pause length and its behaviour in a noisy room or with loud speakers are therefore untested.
+The first reply after a quiet spell starts about 2 seconds later than the text, and later ones
+about half a second, mostly while Windows wakes the speakers.
+
+The personal word list is saved in the Windows preferences without encryption. Settings says so,
+and deleting all data clears it. The list guides the speech model; it does not train it. Real
+training would need recordings of the person, which the app does not keep.
+
+Voice adds about 1 GB of memory while in use, on top of the camera models.
 
 The accessibility checks inspect names, focus, and layout automatically. The interface has
 not been used with Narrator or another real screen reader.

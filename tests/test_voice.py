@@ -5,66 +5,91 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
-from therapai.desktop.voice import LocalTranscriber, delete_leftover_recordings
+from therapai.desktop import models
+from therapai.desktop.voice import LocalTranscriber, delete_leftover_recordings, personal_words
 
 
-class FakeWhisper:
-    """Stands in for faster-whisper, whose real model needs a cached download."""
+class FakeRecognizer:
+    """Stands in for the speech model, which is a large download."""
 
-    def __init__(self, *, cached: bool) -> None:
-        self.cached = cached
-        self.load_options: list[dict[str, Any]] = []
+    def __init__(self) -> None:
+        self.loads: list[dict[str, Any]] = []
+        self.hotwords: list[str | None] = []
+        self.text = " Hello there. "
 
-    def __call__(self, _name: str, **options: Any) -> FakeWhisper:
-        self.load_options.append(options)
-        if options.get("local_files_only") and not self.cached:
-            raise FileNotFoundError("model is not cached")
+    def from_transducer(self, **options: Any) -> FakeRecognizer:
+        self.loads.append(options)
         return self
 
-    def transcribe(self, _path: str, **_options: Any) -> tuple[list[SimpleNamespace], None]:
-        return [SimpleNamespace(text=" hello ")], None
+    def create_stream(self, hotwords: str | None = None) -> Any:
+        self.hotwords.append(hotwords)
+        return SimpleNamespace(
+            accept_waveform=lambda _rate, _samples: None, result=SimpleNamespace(text=self.text)
+        )
+
+    def decode_stream(self, _stream: Any) -> None:
+        pass
 
 
-def install(monkeypatch: pytest.MonkeyPatch, whisper: FakeWhisper) -> None:
-    module = ModuleType("faster_whisper")
-    module.WhisperModel = whisper  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+@pytest.fixture
+def recognizer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeRecognizer:
+    fake = FakeRecognizer()
+    module = ModuleType("sherpa_onnx")
+    module.OfflineRecognizer = fake  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", module)
+    (tmp_path / "bpe.vocab").write_text("AaTtrvEelMNS- \t", encoding="utf-8")
+    monkeypatch.setattr(models, "model_file", lambda _model, name: tmp_path / name)
+    return fake
 
 
-def test_preloaded_model_is_reused_for_transcription(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    whisper = FakeWhisper(cached=True)
-    install(monkeypatch, whisper)
-    audio = tmp_path / "voice.wav"
-    audio.write_bytes(b"audio")
+SOUND = np.zeros(16_000, dtype="float32")
+
+
+def test_loaded_model_is_reused(recognizer: FakeRecognizer) -> None:
     transcriber = LocalTranscriber()
+    transcriber.load()
+    assert transcriber.transcribe(SOUND) == "Hello there."
+    assert transcriber.transcribe(SOUND) == "Hello there."
+    assert len(recognizer.loads) == 1
 
-    transcriber.preload()
 
-    assert transcriber.transcribe(str(audio)) == "hello"
-    assert len(whisper.load_options) == 1
-
-
-def test_preload_never_downloads_and_transcription_still_can(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    whisper = FakeWhisper(cached=False)
-    install(monkeypatch, whisper)
-    audio = tmp_path / "voice.wav"
-    audio.write_bytes(b"audio")
+def test_personal_words_are_given_to_the_model(recognizer: FakeRecognizer) -> None:
     transcriber = LocalTranscriber()
-
-    transcriber.preload()
-
-    assert whisper.load_options[0]["local_files_only"] is True
-    assert transcriber.transcribe(str(audio)) == "hello"
-    assert not whisper.load_options[1].get("local_files_only")
+    transcriber.transcribe(SOUND, ["Aarav", "Tele-MANAS"])
+    assert recognizer.hotwords == ["Aarav/Tele-MANAS"]
+    assert recognizer.loads[0]["decoding_method"] == "modified_beam_search"
 
 
-def test_recordings_left_by_a_crash_are_deleted_at_the_next_start(tmp_path: Path) -> None:
+def test_a_word_the_model_cannot_spell_does_not_switch_off_the_others(
+    recognizer: FakeRecognizer,
+) -> None:
+    transcriber = LocalTranscriber()
+    transcriber.transcribe(SOUND, ["Aarav", "\u65e5\u672c"])
+    transcriber.transcribe(SOUND, ["\u65e5\u672c"])
+    assert recognizer.hotwords == ["Aarav", None]
+
+
+def test_only_one_large_model_is_kept_in_memory(recognizer: FakeRecognizer) -> None:
+    transcriber = LocalTranscriber()
+    transcriber.transcribe(SOUND)
+    transcriber.transcribe(SOUND, ["Aarav"])
+    assert len(transcriber._recognizers) == 1
+
+
+def test_noise_without_words_is_not_a_message(recognizer: FakeRecognizer) -> None:
+    recognizer.text = " ... "
+    assert LocalTranscriber().transcribe(SOUND) == ""
+
+
+def test_personal_words_are_cleaned_up() -> None:
+    typed = "Aarav, aarav;  Tele-MANAS /\n Priya  Sharma ,, 42, <b>"
+    assert personal_words(typed) == ["Aarav", "Tele-MANAS", "Priya Sharma", "b"]
+
+
+def test_recordings_left_by_earlier_versions_are_deleted(tmp_path: Path) -> None:
     leftover = tmp_path / "therapai-voice-1700000000000.wav"
     unrelated = tmp_path / "holiday.wav"
     leftover.write_bytes(b"voice")

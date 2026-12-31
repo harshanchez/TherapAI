@@ -1,11 +1,10 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 // Explains in plain words how an expression estimate is made, and what it cannot know.
-Dialog {
+AppSheet {
     id: guide
 
     component Step: ColumnLayout {
@@ -17,25 +16,15 @@ Dialog {
         AppText { id: detail; quiet: true }
     }
 
-    anchors.centerIn: parent
     width: 560
-    padding: 28
-    modal: true
     title: "How your expression is read"
     onOpened: done.forceActiveFocus()
 
-    background: Rectangle {
-        radius: 22
-        color: Theme.background
-        border.color: Theme.glassEdge
-        border.width: 1
-    }
-    header: null
     contentItem: ColumnLayout {
         objectName: "expressionGuide"
         spacing: 13
 
-        AppText { heading: true; font.pixelSize: 20; text: guide.title }
+        AppText { heading: true; font.pixelSize: 22; text: guide.title }
         AppText {
             visible: therapaiController.camera_live && therapaiController.emotion_confidence > 0
             color: Theme.accent

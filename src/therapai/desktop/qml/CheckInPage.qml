@@ -8,13 +8,13 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
         width: Math.min(800, parent.width)
-        height: Math.min(parent.height, form.implicitHeight + 64)
+        height: Math.min(parent.height, form.implicitHeight + 72)
 
         ColumnLayout {
             id: form
             anchors.fill: parent
-            anchors.margins: 32
-            spacing: 20
+            anchors.margins: 36
+            spacing: 22
 
             AppText { heading: true; font.pixelSize: Theme.title; text: "How are you right now?" }
             ChoiceRow { id: mood; Layout.fillWidth: true; label: "Mood"; choices: therapaiController.check_in_choices.mood }

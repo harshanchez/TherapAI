@@ -16,9 +16,9 @@ Item {
     signal guideRequested()
     readonly property bool on: therapaiController.camera_enabled
     readonly property bool live: on && therapaiController.camera_live
-    // The line hides the square corners of the picture, so a rounder corner needs a wider line.
-    readonly property int edge: 3
-    readonly property int corner: 10
+    // Without a graphics card the corners cannot be cut, so the line has to hide them.
+    readonly property int edge: Theme.plainGraphics ? 3 : 0
+    readonly property int corner: Theme.plainGraphics ? 10 : 28
 
     function selectedCamera() {
         const wanted = therapaiController.selected_camera_name.toLowerCase()
@@ -87,6 +87,12 @@ Item {
         id: glass
         anchors.fill: parent
         anchors.margins: stage.edge
+        layer.enabled: stage.on && !Theme.plainGraphics
+        layer.effect: ShaderEffect {
+            property size size: Qt.size(width, height)
+            property real radius: stage.corner
+            fragmentShader: "shaders/rounded.frag.qsb"
+        }
 
         Rectangle {
             anchors.fill: parent
@@ -121,8 +127,8 @@ Item {
         radius: stage.corner
         antialiasing: true
         color: "transparent"
-        border.width: stage.edge
-        border.color: Theme.frame
+        border.width: Theme.plainGraphics ? stage.edge : 1
+        border.color: Theme.plainGraphics ? Theme.frameLight : "#3dffffff"
     }
 
     AppText {
@@ -134,9 +140,10 @@ Item {
     }
 
     GlassPanel {
-        anchors { top: parent.top; right: parent.right; margins: stage.edge + 16 }
+        anchors { top: parent.top; right: parent.right; margins: 18 }
         casting: false
-        radius: 16
+        overCamera: stage.on
+        radius: height / 2
         width: controls.implicitWidth + 32
         height: controls.implicitHeight + 16
 
@@ -179,7 +186,7 @@ Item {
     ExpressionNote {
         objectName: "expressionNote"
         visible: stage.live && stage.showExpression
-        anchors { left: parent.left; bottom: parent.bottom; margins: stage.edge + 16 }
+        anchors { left: parent.left; bottom: parent.bottom; margins: 18 }
         width: Math.min(270, stage.width / 2 - 112)
         onGuideRequested: stage.guideRequested()
     }

@@ -15,14 +15,16 @@ ListView {
     Accessible.role: Accessible.List
     Accessible.name: "Conversation"
     clip: true
-    spacing: 18
+    spacing: 20
     boundsBehavior: Flickable.StopAtBounds
     model: therapaiController.conversation_model
     Keys.onPressed: event => { KeyScroll.handle(list, event); followNewest = atYEnd }
-    onCountChanged: { followNewest = true; Qt.callLater(positionViewAtEnd) }
-    onHeightChanged: if (followNewest) Qt.callLater(positionViewAtEnd)
+    // Decide when it runs, not when it is asked for: a scroll may have happened in between.
+    function follow() { if (followNewest) positionViewAtEnd() }
+    onCountChanged: { followNewest = true; Qt.callLater(follow) }
+    onHeightChanged: Qt.callLater(follow)
     onMovementEnded: followNewest = atYEnd
-    onContentHeightChanged: if (followNewest) Qt.callLater(positionViewAtEnd)
+    onContentHeightChanged: Qt.callLater(follow)
     ScrollBar.vertical: ScrollBar {
         policy: ScrollBar.AsNeeded
         onPressedChanged: if (!pressed) list.followNewest = list.atYEnd
@@ -50,22 +52,26 @@ ListView {
                                         && index === list.count - 1 && messageContent.startsWith("Thinking")
 
         width: ListView.view.width
-        height: body.implicitHeight + (own ? 22 : 0)
+        height: body.implicitHeight + (own ? 18 : 0)
         Accessible.role: Accessible.StaticText
         Accessible.name: (own ? "You: " : "TherapAI: ") + messageContent
 
         Rectangle {
             visible: message.own
             anchors.right: parent.right
-            anchors.rightMargin: 12
-            width: body.contentWidth + 28
+            anchors.rightMargin: 10
+            width: body.contentWidth + 30
             height: parent.height
-            radius: 16
-            color: Theme.ownMessage
+            radius: 20
+            bottomRightRadius: 6
+            gradient: Gradient {
+                GradientStop { position: 0; color: Qt.lighter(Theme.ownMessage, 1.16) }
+                GradientStop { position: 1; color: Theme.ownMessage }
+            }
         }
         Text {
             id: body
-            x: message.own ? parent.width - contentWidth - 26 : 0
+            x: message.own ? parent.width - contentWidth - 25 : 2
             y: message.own ? 11 : 0
             width: message.own ? parent.width * 0.78 : parent.width - 16
             text: message.messageContent
@@ -73,7 +79,7 @@ ListView {
             color: Theme.ink
             wrapMode: Text.Wrap
             font.pixelSize: Theme.body
-            lineHeight: 1.35
+            lineHeight: 1.4
 
             SequentialAnimation {
                 running: message.waiting && list.visible && !Theme.reduceMotion
@@ -92,6 +98,7 @@ ListView {
         visible: list.count === 0
         horizontalAlignment: Text.AlignHCenter
         color: Theme.muted
+        font.pixelSize: Theme.section
         text: "What feels most important right now?"
     }
 
@@ -101,7 +108,7 @@ ListView {
         anchors.margins: -6
         visible: list.activeFocus
         color: "transparent"
-        radius: 12
+        radius: 16
         border.color: Theme.ink
         border.width: 2
     }

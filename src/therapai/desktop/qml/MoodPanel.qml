@@ -10,17 +10,19 @@ Button {
 
     objectName: "moodPanel"
     padding: 14
+    rightPadding: 20
     hoverEnabled: true
     Accessible.name: "Mood graph. " + mood.phrase + ". " + mood.note + " Press for details."
 
     background: GlassPanel {
-        FocusRing { control: panel }
+        id: sheet
+        FocusRing { control: panel; radius: sheet.radius + 3 }
     }
     contentItem: RowLayout {
         spacing: 16
         MoodGraph {
-            Layout.preferredWidth: 132
-            Layout.preferredHeight: 132
+            Layout.preferredWidth: 138
+            Layout.preferredHeight: 138
         }
         ColumnLayout {
             Layout.fillWidth: true

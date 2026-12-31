@@ -11,6 +11,8 @@ ScrollView {
     property string label
     property Item nextInTabOrder: null
     property bool enterSubmits: false
+    property bool framed: true
+    readonly property alias inputFocused: input.activeFocus
     signal submitted()
 
     contentWidth: availableWidth
@@ -25,10 +27,10 @@ ScrollView {
         selectionColor: Theme.accent
         selectedTextColor: Theme.inkOnAccent
         font.pixelSize: Theme.body
-        leftPadding: 14
+        leftPadding: 18
         rightPadding: 14
-        topPadding: 11
-        bottomPadding: 11
+        topPadding: 14
+        bottomPadding: 13
         background: null
         KeyNavigation.priority: KeyNavigation.BeforeItem
         KeyNavigation.tab: area.nextInTabOrder
@@ -42,8 +44,9 @@ ScrollView {
     }
 
     background: Rectangle {
+        visible: area.framed
         radius: Theme.radius
-        color: Theme.field
+        color: Theme.well
         border.color: input.activeFocus ? Theme.accent : Theme.controlStroke
         border.width: input.activeFocus ? 2 : 1
     }

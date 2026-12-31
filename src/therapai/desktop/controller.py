@@ -11,9 +11,8 @@ from time import monotonic
 from typing import Any
 from uuid import UUID
 
-from PySide6.QtCore import Property, QObject, QSettings, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QSettings, QTimer, Signal, Slot
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
-from PySide6.QtTextToSpeech import QTextToSpeech
 from shiboken6 import isValid
 
 from therapai.application.service import TherapAIService
@@ -23,12 +22,11 @@ from therapai.desktop.calibration import (
     canonical_expression_label,
 )
 from therapai.desktop.camera import SharedCameraView, WindowsSharedCamera
+from therapai.desktop.conversation import VoiceConversation
 from therapai.desktop.emotion import EMOTIEFF_MODEL_VERSION, EmotionAnalyzer
 from therapai.desktop.frames import preview_pixel_metrics, qimage_to_bgr
 from therapai.desktop.messages import MessageListModel
 from therapai.desktop.mood import MoodTracker
-from therapai.desktop.tone import read_samples
-from therapai.desktop.voice import LocalTranscriber
 from therapai.providers.chat import (
     desktop_chat_provider_from_secrets,
     local_chat_provider,
@@ -39,7 +37,6 @@ from therapai.security.secrets import secrets_file_path
 logger = logging.getLogger(__name__)
 
 NO_READING = "No reading yet"
-IDLE_VOICE = "Microphone ready"
 # Check-in answers from 1 to 5, in the words the person chooses and later reads back.
 CHECK_IN_CHOICES = {
     "mood": ["Very low", "Low", "Okay", "Good", "Very good"],
@@ -74,8 +71,6 @@ class DesktopController(QObject):
     connection_test_failed = Signal(str)
     emotion_completed = Signal(str, float, float, dict, list, list, dict)
     emotion_failed = Signal(str)
-    voice_transcribed = Signal(str)
-    voice_failed = Signal(str)
     # Hands text back to the message box when it could not be sent.
     message_returned = Signal(str)
     camera_restart_requested = Signal()
@@ -100,12 +95,10 @@ class DesktopController(QObject):
         self._session_initialization_started = False
         self._is_thinking = False
         self._discard_next_reply = False
-        self._unfinished_recordings: set[Path] = set()
         self._provider_label = provider_label or "Offline companion · built-in"
         self._last_response_source = "No response yet"
         self._connection_test_running = False
         self._status = "Ready when you are."
-        self._voice_status = IDLE_VOICE
         self._emotion_label = NO_READING
         self._emotion_confidence = 0.0
         self._emotion_status = "Current expression results will appear here."
@@ -157,19 +150,11 @@ class DesktopController(QObject):
         self._shared_camera.failed.connect(self._apply_shared_camera_failure)
         self._emotion_analyzer = EmotionAnalyzer()
         self._refresh_personal_calibration()
-        self._transcriber = LocalTranscriber()
         self._mood = MoodTracker(bool(self._settings.value("mood/enabled", True, type=bool)), self)
-        speech_engines = QTextToSpeech.availableEngines()
-        speech_engine = next(
-            (name for name in ("sapi", "winrt") if name in speech_engines),
-            next((name for name in speech_engines if name != "mock"), ""),
-        )
-        self._speech = QTextToSpeech(speech_engine, self) if speech_engine else QTextToSpeech(self)
-        # Slightly faster than the system default while remaining calm and intelligible.
-        self._speech.setRate(0.18)
-        self._speak_next_reply = False
-        self._speaking_reply = False
-        self._speech.stateChanged.connect(self._on_speech_state_changed)
+        self._voice = VoiceConversation(self._settings, self)
+        self._voice.transcript.connect(self._apply_voice_transcript)
+        self._voice.recorded.connect(self._mood.heard)
+        self._voice.started.connect(self._mood.prepare_voice)
         self._emotion_busy = False
         self._next_emotion_frame_at = 0.0
         self._last_emotion_reading_at = 0.0
@@ -195,8 +180,6 @@ class DesktopController(QObject):
         self._secrets_watch_timer.timeout.connect(self._reload_secrets_if_changed)
         self._secrets_watch_timer.start()
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="therapai-local")
-        # One worker keeps speech-model loading and transcription in order and off chat's pool.
-        self._voice_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="therapai-voice")
         self.chat_completed.connect(self._apply_chat_result)
         self.chat_chunk.connect(self._apply_chat_chunk)
         self.chat_failed.connect(self._apply_chat_failure)
@@ -204,8 +187,6 @@ class DesktopController(QObject):
         self.connection_test_failed.connect(self._apply_connection_test_failure)
         self.emotion_completed.connect(self._apply_emotion_result)
         self.emotion_failed.connect(self._apply_emotion_failure)
-        self.voice_transcribed.connect(self._apply_voice_transcript)
-        self.voice_failed.connect(self._apply_voice_failure)
 
     @Property(bool, notify=state_changed)
     def age_confirmed(self) -> bool:
@@ -228,9 +209,9 @@ class DesktopController(QObject):
     def expression_phrase(self) -> str:
         return EXPRESSION_PHRASES.get(self._emotion_label.casefold(), "No clear reading")
 
-    @Property(bool, notify=state_changed)
-    def voice_is_idle(self) -> bool:
-        return self._voice_status == IDLE_VOICE
+    @Property(QObject, constant=True)
+    def voice(self) -> VoiceConversation:
+        return self._voice
 
     @Property(dict, constant=True)
     def check_in_choices(self) -> dict[str, list[str]]:
@@ -259,10 +240,6 @@ class DesktopController(QObject):
     @Property(bool, notify=state_changed)
     def is_thinking(self) -> bool:
         return self._is_thinking
-
-    @Property(str, notify=state_changed)
-    def voice_status(self) -> str:
-        return self._voice_status
 
     @Property(list, notify=state_changed)
     def camera_devices(self) -> list[dict[str, str]]:
@@ -399,23 +376,29 @@ class DesktopController(QObject):
             messages.append(("assistant", self._streaming_reply or "Thinking…"))
         self._message_model.sync(messages)
 
-    @Property(str, notify=state_changed)
-    def check_in_summary(self) -> str:
-        items = self._service.list_check_ins()[:5]
-        if not items:
-            return "No check-ins yet. Your first one stays on this PC."
-        return "\n".join(
-            f"{item.created_at.astimezone().strftime('%d %b %H:%M')}  "
-            + ", ".join(
-                f"{name} {CHECK_IN_CHOICES[name.casefold()][value - 1].casefold()}"
-                for name, value in (
-                    ("Mood", item.mood),
-                    ("Energy", item.energy),
-                    ("Stress", item.stress),
-                )
-            )
-            for item in items
-        )
+    @Property(list, notify=state_changed)
+    def check_ins(self) -> list[dict[str, Any]]:
+        """The latest check-ins, newest first, in the words that were chosen."""
+
+        return [
+            {
+                "when": item.created_at.astimezone().strftime("%a %d %b, %H:%M"),
+                "note": item.note or "",
+                "answers": [
+                    {
+                        "name": name.title(),
+                        "word": CHECK_IN_CHOICES[name][value - 1],
+                        "value": value,
+                    }
+                    for name, value in (
+                        ("mood", item.mood),
+                        ("energy", item.energy),
+                        ("stress", item.stress),
+                    )
+                ],
+            }
+            for item in self._service.list_check_ins()[:20]
+        ]
 
     @Slot(bool)
     def set_age_confirmed(self, confirmed: bool) -> None:
@@ -559,7 +542,7 @@ class DesktopController(QObject):
 
         if not self._eligible() or not content.strip() or self._is_thinking:
             return False
-        self._interrupt_speech()
+        self._voice.sending()
         self._mood.said(content)
         if self._conversation_id is None:
             self._conversation_id = self._service.create_conversation().id
@@ -682,11 +665,7 @@ class DesktopController(QObject):
                 else self._provider_label
             )
             self._status = f"Answered by {self._last_response_source}. Saved on this PC."
-        if self._speak_next_reply:
-            self._speak_next_reply = False
-            self._speaking_reply = True
-            self._voice_status = "TherapAI is speaking…"
-            self._speech.say(content)
+        self._voice.reply(content)
         self.state_changed.emit()
 
     def _drop_reply_to_deleted_chat(self) -> bool:
@@ -696,7 +675,7 @@ class DesktopController(QObject):
             return False
         self._discard_next_reply = False
         self._is_thinking = False
-        self._speak_next_reply = False
+        self._voice.no_reply()
         self._streaming_reply = ""
         self._refresh_messages()
         self.state_changed.emit()
@@ -712,7 +691,7 @@ class DesktopController(QObject):
         self._streaming_reply = ""
         self._refresh_messages()
         self._is_thinking = False
-        self._speak_next_reply = False
+        self._voice.no_reply()
         self._status = f"Chat connection failed: {message}"
         self.state_changed.emit()
 
@@ -1515,129 +1494,16 @@ class DesktopController(QObject):
         return "\n".join(lines)
 
     @Slot(str)
-    def finish_voice_recording(self, audio_path: str) -> None:
-        """Transcribe a completed local recording and immediately send it to chat."""
-
-        if audio_path.startswith("file:"):
-            audio_path = QUrl(audio_path).toLocalFile()
-        if not audio_path.strip():
-            return
-        if not self._eligible():
-            self.discard_recording(audio_path)
-            return
-        self._voice_status = "Transcribing on this PC…"
-        self._status = "Turning your voice into a message locally…"
-        self.state_changed.emit()
-        future = self._voice_executor.submit(self._transcriber.transcribe, audio_path)
-        future.add_done_callback(lambda result: self._handle_voice_future(result, audio_path))
-
-    @Slot(str)
-    def recording_started(self, audio_path: str) -> None:
-        """Remember the file so it is deleted even if the app closes before it is sent."""
-
-        self._unfinished_recordings.add(Path(audio_path))
-
-    @Slot(str)
-    def discard_recording(self, audio_path: str) -> None:
-        recording = Path(audio_path)
-        if not self._delete_recording(recording):
-            # The recorder can need a moment to let go of the file.
-            QTimer.singleShot(1_000, lambda: self._delete_recording(recording))
-
-    def _delete_recording(self, recording: Path) -> bool:
-        """Delete one recording, or remember it so closing the app tries again."""
-
-        try:
-            recording.unlink(missing_ok=True)
-        except OSError:
-            self._unfinished_recordings.add(recording)
-            return False
-        self._unfinished_recordings.discard(recording)
-        return True
-
-    @Slot(str)
-    def voice_recording_error(self, message: str) -> None:
-        self._voice_status = f"Voice recorder error: {message}"
-        self._status = self._voice_status
-        self.state_changed.emit()
-
-    def _handle_voice_future(self, future: Future[Any], audio_path: str) -> None:
-        try:
-            transcript = future.result()
-        except Exception as exc:  # Optional transcription/model failures stay in the UI.
-            self.voice_failed.emit(str(exc))
-        else:
-            self.voice_transcribed.emit(transcript)
-            self._listen_for_tone(audio_path)
-        finally:
-            self._delete_recording(Path(audio_path))
-
-    def _listen_for_tone(self, audio_path: str) -> None:
-        """Copy the recording into memory for the tone reading, before its file is deleted."""
-
-        if not self._mood.enabled:
-            return
-        try:
-            self._mood.heard(read_samples(audio_path))
-        except Exception:
-            logger.warning("The recording could not be read for tone.")
-
-    @Slot(str)
     def _apply_voice_transcript(self, transcript: str) -> None:
         if not self.send_message(transcript):
-            self._voice_status = "Your words are in the message box, ready to send."
+            self._voice.not_sent()
             self.message_returned.emit(transcript)
-            self.state_changed.emit()
-            return
-        self._voice_status = f'Heard: “{transcript}” · sending to TherapAI'
-        self._speak_next_reply = True
-        self.state_changed.emit()
-
-    def _on_speech_state_changed(self, state: QTextToSpeech.State) -> None:
-        if state is QTextToSpeech.State.Speaking:
-            self._voice_status = "TherapAI is speaking…"
-        elif state is QTextToSpeech.State.Error:
-            self._speaking_reply = False
-            self._voice_status = f"Spoken reply unavailable: {self._speech.errorString()}"
-        elif state is QTextToSpeech.State.Ready and self._speaking_reply:
-            self._speaking_reply = False
-            self._voice_status = IDLE_VOICE
-        self.state_changed.emit()
-
-    def _interrupt_speech(self, *, clear_pending_reply: bool = False) -> None:
-        """Stop assistant audio before accepting new user input."""
-
-        self._speaking_reply = False
-        if clear_pending_reply:
-            self._speak_next_reply = False
-        self._speech.stop()
-
-    @Slot(str)
-    def _apply_voice_failure(self, message: str) -> None:
-        self._voice_status = f"Voice chat unavailable: {message}"
-        self._status = self._voice_status
-        self.state_changed.emit()
-
-    @Slot(bool)
-    def set_voice_active(self, active: bool) -> None:
-        if active:
-            # This runs synchronously before QML starts the recorder, preventing the assistant's
-            # own speaker output from becoming part of the user's next voice message.
-            self._interrupt_speech(clear_pending_reply=True)
-            # Load the speech model while the user is talking instead of after they finish.
-            self._voice_executor.submit(self._transcriber.preload)
-            self._mood.prepare_voice()
-        self._voice_status = (
-            "Recording locally · press again to send"
-            if active
-            else IDLE_VOICE
-        )
-        self.state_changed.emit()
 
     @Slot()
     def delete_all_data(self) -> None:
         self._service.delete_all()
         self._mood.delete()
+        self._voice.forget()
         self._discard_next_reply = self._is_thinking
         self._conversation_id = None
         self._history.clear()
@@ -1661,10 +1527,7 @@ class DesktopController(QObject):
         self._shared_camera_retry_timer.stop()
         self.attach_video_sink(None)
         self._shared_camera.close()
-        self._speech.stop()
-        self._voice_executor.shutdown(wait=True, cancel_futures=True)
+        self._voice.close()
         self._mood.close()
         self._executor.shutdown(wait=True, cancel_futures=True)
-        for recording in list(self._unfinished_recordings):
-            self._delete_recording(recording)
         self._emotion_analyzer.close()
