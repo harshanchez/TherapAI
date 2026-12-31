@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
-import pytest
-
-from therapai.application.service import GREETINGS, TherapAIService
-from therapai.domain.models import ChatReply
-from therapai.domain.safety import screen_provider_reply
+from therapai.application.service import TherapAIService
+from therapai.domain.models import ChatReply, Message, MessageRole
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import DeterministicWellbeingResponder, FailoverChatProvider
 from therapai.security.encryption import TextCipher
@@ -263,38 +262,73 @@ def test_streaming_primary_failure_uses_local_fallback_and_reports_reason(tmp_pa
     service.close()
 
 
-def test_greeting_is_built_in_and_stored_once(tmp_path: Path) -> None:
-    class NoProvider:
-        def reply(
-            self,
-            user_text: str,
-            context_summary: str | None = None,
-            conversation_history: Sequence[tuple[str, str]] = (),
-        ) -> ChatReply:
-            raise AssertionError("The greeting must not use a chat request.")
+class RecordingProvider:
+    def __init__(self) -> None:
+        self.context: str | None = None
+        self.history: list[tuple[str, str]] = []
 
-    service = TherapAIService(
-        SQLiteRepository(tmp_path / "history.sqlite3", TextCipher.for_testing()),
-        NoProvider(),
+    def reply(
+        self,
+        user_text: str,
+        context_summary: str | None = None,
+        conversation_history: Sequence[tuple[str, str]] = (),
+    ) -> ChatReply:
+        self.context, self.history = context_summary, list(conversation_history)
+        return ChatReply("I remember.", safety_routed=False)
+
+
+def make_recording_service(tmp_path: Path) -> tuple[TherapAIService, RecordingProvider]:
+    provider = RecordingProvider()
+    repository = SQLiteRepository(tmp_path / "history.sqlite3", TextCipher.for_testing())
+    return TherapAIService(repository, provider), provider
+
+
+def test_the_last_conversation_is_continued(tmp_path: Path) -> None:
+    service, provider = make_recording_service(tmp_path)
+    assert service.last_conversation() is None
+    older = service.create_conversation()
+    # Earlier versions opened every conversation with a stored greeting.
+    service._repository.create_message(
+        Message.create(older.id, MessageRole.ASSISTANT, "Hi, I'm TherapAI.")
     )
-    conversation = service.create_conversation()
+    service.send_message(older.id, "My sister is visiting on Friday.")
+    service._repository.create_message(
+        Message.create(service.create_conversation().id, MessageRole.ASSISTANT, "Hello.")
+    )
 
-    greeting = service.greet(conversation.id)
+    found = service.last_conversation()
 
-    assert greeting in GREETINGS
-    messages = service.list_messages(conversation.id)
-    assert [(message.role.value, message.content) for message in messages] == [
-        ("assistant", greeting)
+    assert found is not None
+    assert found[0] == older.id
+    assert [message.content for message in found[1]] == [
+        "My sister is visiting on Friday.",
+        "I remember.",
     ]
-    with pytest.raises(RuntimeError, match="already"):
-        service.greet(conversation.id)
+    service.send_message(found[0], "She arrived.")
+    assert provider.history == [
+        ("user", "My sister is visiting on Friday."),
+        ("assistant", "I remember."),
+    ]
     service.close()
 
 
-@pytest.mark.parametrize("greeting", GREETINGS)
-def test_every_greeting_passes_the_output_screen(greeting: str) -> None:
-    assert screen_provider_reply(ChatReply(greeting, safety_routed=False)).content == greeting
-    assert greeting.count("?") <= 1
+def test_the_model_is_told_how_long_ago_the_last_message_was(tmp_path: Path) -> None:
+    service, provider = make_recording_service(tmp_path)
+    conversation = service.create_conversation()
+    earlier = datetime.now().astimezone() - timedelta(days=3, minutes=5)
+    for role in (MessageRole.USER, MessageRole.ASSISTANT):
+        service._repository.create_message(
+            Message(uuid4(), conversation.id, earlier, role, "Three days ago.")
+        )
+
+    service.send_message(conversation.id, "I'm back.", "Latest check-in: mood 3/5.")
+    assert provider.context is not None
+    assert "Latest check-in: mood 3/5." in provider.context
+    assert "3 days ago" in provider.context
+
+    service.send_message(conversation.id, "Still here.")
+    assert provider.context is None
+    service.close()
 
 
 def test_expression_observation_is_profile_scoped_encrypted_and_exported(tmp_path: Path) -> None:

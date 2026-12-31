@@ -21,10 +21,16 @@ stateless cloud API, domain safety, and provider code.
 - `domain/safety.py`: deterministic input and output safety routing.
 - `application/service.py`: conversation, check-in, observation, correction, export,
   and deletion use cases.
+- `application/memory.py`: long-term memory: which notes and past messages fit a message, and which
+  messages notes are taken from. The search runs over vectors held in memory. No vector database is
+  used, because one person's history is small and a separate store would not be encrypted.
 - `persistence/sqlite.py`: schema migration and encrypted single-profile records.
 - `providers/prompts.py`: versioned TherapAI persona.
 - `providers/chat.py`: provider protocols and Gemini, Groq, Ollama, Vercel, failover, and
   deterministic development adapters.
+- `providers/notes.py`: the request that turns part of a chat into notes, and its strict reader.
+- `desktop/meaning.py`: the local model (`gte-small`) that turns texts into vectors.
+- `desktop/memory.py`: `MemoryKeeper`, which runs memory on its own worker and feeds QML.
 - `desktop/controller.py`: the UI-facing state machine and worker scheduling.
 - `desktop/camera.py`: optional Windows shared capture plus the QML preview item.
 - `desktop/emotion.py`: MediaPipe geometry, EmotiEff ONNX inference, quality gates,
@@ -66,12 +72,14 @@ stateless cloud API, domain safety, and provider code.
 2. Voice is transcribed locally from memory; no recording file exists.
 3. The controller captures only the most recent fresh expression observation and the
    latest check-in as an uncertainty-labelled context summary.
-4. `TherapAIService` runs deterministic input safety, calls the selected chat provider,
+4. `TherapAIService` runs deterministic input safety, adds what memory finds, calls the selected chat provider,
    screens the output, and atomically stores the user/assistant pair.
 5. Provider streams are assembled in the service. The UI shows a thinking state until the
    complete reply passes output screening, then shows and persists only that reply.
-6. If the message was spoken, the final response is read aloud. The microphone is closed while
+6. If the message was spoken, the final response is read aloud. The microphone is paused while
    TherapAI speaks, so it never hears itself. Pressing the button interrupts it.
+
+7. In the background, the message is made searchable, and notes are taken when enough was said.
 
 ## Vision flow
 

@@ -11,6 +11,7 @@ Item {
     signal showOutlineChosen(bool on)
     signal deleteRequested()
     signal guideRequested()
+    signal memoryRequested()
 
     GlassPanel {
         anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; bottom: parent.bottom }
@@ -44,7 +45,7 @@ Item {
                         AppText { text: therapaiController.provider_label }
                         AppText {
                             quiet: true
-                            text: "Gemini receives your messages, recent history and one estimate of your visible expression each time you send. It never receives camera pictures or voice recordings. If you add a Groq key, Groq receives the same when Gemini cannot answer. Offline chat sends nothing."
+                            text: "Gemini receives your messages, recent history, fitting memories and one estimate of your visible expression each time you send. It never receives camera pictures or voice recordings. If you add a Groq key, Groq receives the same when Gemini cannot answer. Offline chat sends nothing."
                         }
                         RowLayout {
                             spacing: 12
@@ -68,6 +69,22 @@ Item {
                             selectByMouse: true
                             wrapMode: TextEdit.WrapAnywhere
                             font.pixelSize: Theme.caption
+                        }
+                    }
+
+                    SettingsCard {
+                        title: "Memory"
+                        SettingSwitch {
+                            objectName: "memoryToggle"
+                            text: "Remember our chats"
+                            detail: "Every few messages, and when you start a new chat, Gemini turns what you said into short notes. When you send a message, this PC looks for notes and past words that fit, and sends a few of them along. Nothing said in offline chat is used."
+                            checked: therapaiController.memory.enabled
+                            onToggled: therapaiController.set_memory_enabled(checked)
+                        }
+                        AppButton {
+                            objectName: "seeMemory"
+                            text: "See what it remembers"
+                            onClicked: page.memoryRequested()
                         }
                     }
 
@@ -123,7 +140,7 @@ Item {
 
                     SettingsCard {
                         title: "Your data"
-                        AppText { quiet: true; text: "Check-ins, conversations and expression estimates are encrypted on this PC." }
+                        AppText { quiet: true; text: "Check-ins, conversations, memories and expression estimates are encrypted on this PC." }
                         AppButton {
                             objectName: "deleteDataButton"
                             kind: "danger"

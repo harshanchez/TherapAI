@@ -248,7 +248,7 @@ def test_voice_button_works_from_the_keyboard(interface: Interface) -> None:
     assert "Press again to send" in interface.named("voiceStatus").property("text")
 
     interface.press(Qt.Key.Key_Space)
-    interface.settle(300)
+    interface.settle(700)
 
     assert interface.voice.property("microphone_on") is False
 

@@ -8,7 +8,8 @@ import os
 from collections.abc import Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from http.client import HTTPException
-from time import sleep
+from math import ceil
+from time import monotonic, sleep
 from typing import Never, Protocol, runtime_checkable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -34,7 +35,33 @@ MODEL_LABELS = {
 # Groq's edge refuses Python's default "Python-urllib" client name with HTTP 403.
 CLIENT_NAME = "TherapAI/1.0"
 
+# About twenty exchanges. The size limit keeps long messages inside free-tier allowances.
+HISTORY_MESSAGES = 40
+HISTORY_CHARACTERS = 16_000
+
+# A model that timed out is likely to be overloaded, and trying it again would delay every reply.
+REST_AFTER_TIMEOUT_SECONDS = 600
+
 logger = logging.getLogger(__name__)
+
+
+class ChatTimeoutError(RuntimeError):
+    """A chat service took too long, so asking it again soon would only cost more time."""
+
+
+def recent_history(history: ChatHistory) -> list[tuple[str, str]]:
+    """Return the newest whole messages that fit, oldest first."""
+
+    kept: list[tuple[str, str]] = []
+    room = HISTORY_CHARACTERS
+    for role, content in reversed(history):
+        if role not in {"user", "assistant"} or not content.strip():
+            continue
+        room -= len(content)
+        if room < 0 or len(kept) == HISTORY_MESSAGES:
+            break
+        kept.append((role, content))
+    return kept[::-1]
 
 
 class ChatModel(Protocol):
@@ -187,8 +214,7 @@ class OllamaChatProvider:
             messages.append({"role": "system", "content": context_summary})
         messages.extend(
             {"role": role, "content": content}
-            for role, content in conversation_history[-12:]
-            if role in {"user", "assistant"} and content.strip()
+            for role, content in recent_history(conversation_history)
         )
         messages.append({"role": "user", "content": user_text})
         payload = json.dumps(
@@ -334,8 +360,7 @@ class OpenAICompatibleChatProvider:
             messages.append({"role": "system", "content": context_summary})
         messages.extend(
             {"role": role, "content": content}
-            for role, content in conversation_history[-12:]
-            if role in {"user", "assistant"} and content.strip()
+            for role, content in recent_history(conversation_history)
         )
         messages.append({"role": "user", "content": user_text})
         return messages
@@ -429,7 +454,9 @@ class OpenAICompatibleChatProvider:
             else:
                 message = f"{name} returned HTTP {exc.code}."
         elif self._is_timeout(exc):
-            message = f"{name} did not begin responding within {self._timeout_seconds:.0f} seconds."
+            raise ChatTimeoutError(
+                f"{name} did not begin responding within {self._timeout_seconds:.0f} seconds."
+            ) from exc
         else:
             message = f"The network connection to {name} is unavailable."
         raise RuntimeError(message) from exc
@@ -479,6 +506,16 @@ class OpenAICompatibleChatProvider:
         conversation_history: ChatHistory = (),
     ) -> ChatReply:
         messages = self._messages(user_text, context_summary, conversation_history)
+        return ChatReply(self._complete(messages), safety_routed=False)
+
+    def ask(self, instructions: str, text: str) -> str:
+        """Answer one request that is not part of a conversation, without the TherapAI persona."""
+
+        return self._complete(
+            [{"role": "system", "content": instructions}, {"role": "user", "content": text}]
+        )
+
+    def _complete(self, messages: list[dict[str, str]]) -> str:
         assembled = ""
         for continuation_attempt in range(2):
             request = self._request(self._payload_for_messages(messages, stream=False))
@@ -499,7 +536,7 @@ class OpenAICompatibleChatProvider:
                 raise RuntimeError("The configured cloud provider returned empty chat content.")
             assembled += content
             if not self._stopped_for_length(finish_reason):
-                return ChatReply(assembled.strip(), safety_routed=False)
+                return assembled.strip()
             if continuation_attempt == 0:
                 messages = self._continuation_messages(messages, assembled)
         raise RuntimeError(
@@ -622,11 +659,17 @@ class ProviderFallback:
 
 
 class FailoverChatProvider:
-    """Try configured providers in order without sending twice after a successful response."""
+    """Try configured providers in order without sending twice after a successful response.
+
+    A provider that timed out rests for a while: the others are asked first, and it is asked only
+    when none of them can answer.
+    """
 
     def __init__(self, providers: Iterable[ChatModel]) -> None:
         self._providers = tuple(providers)
         self._last_fallback: ProviderFallback | None = None
+        # When each resting provider may be asked first again, by its position.
+        self._resting: dict[int, float] = {}
         if not self._providers:
             raise ValueError("At least one chat provider is required.")
 
@@ -637,6 +680,26 @@ class FailoverChatProvider:
     @property
     def last_fallback(self) -> ProviderFallback | None:
         return self._last_fallback
+
+    def _in_order(self) -> tuple[list[tuple[int, ChatModel]], RuntimeError | None]:
+        """Return who to ask, resting ones last, and why the first choice is not asked first."""
+
+        now = monotonic()
+        resting = [at for at in range(len(self._providers)) if self._resting.get(at, 0) > now]
+        awake = [at for at in range(len(self._providers)) if at not in resting]
+        reason = None
+        if awake and 0 in resting:
+            name = getattr(self._providers[0], "label", "The first model")
+            minutes = ceil((self._resting[0] - now) / 60)
+            reason = RuntimeError(
+                f"{name} was too slow, so it is skipped for {minutes} more "
+                f"minute{'' if minutes == 1 else 's'}."
+            )
+        return [(at, self._providers[at]) for at in awake + resting], reason
+
+    def _note_failure(self, at: int, error: RuntimeError) -> None:
+        if isinstance(error, ChatTimeoutError):
+            self._resting[at] = monotonic() + REST_AFTER_TIMEOUT_SECONDS
 
     @staticmethod
     def _fallback(provider: ChatModel, error: RuntimeError) -> ProviderFallback:
@@ -649,10 +712,11 @@ class FailoverChatProvider:
         conversation_history: ChatHistory = (),
     ) -> ChatReply:
         self._last_fallback = None
-        last_error: RuntimeError | None = None
-        for provider in self._providers:
+        providers, last_error = self._in_order()
+        for at, provider in providers:
             try:
                 reply = provider.reply(user_text, context_summary, conversation_history)
+                self._resting.pop(at, None)
                 if last_error is None:
                     return reply
                 self._last_fallback = self._fallback(provider, last_error)
@@ -662,6 +726,7 @@ class FailoverChatProvider:
                     reason=self._last_fallback.reason,
                 )
             except RuntimeError as exc:
+                self._note_failure(at, exc)
                 last_error = exc
         detail = f" Last error: {last_error}" if last_error else ""
         raise RuntimeError(f"All configured chat providers are unavailable.{detail}") from last_error
@@ -673,8 +738,8 @@ class FailoverChatProvider:
         conversation_history: ChatHistory = (),
     ) -> Iterator[str]:
         self._last_fallback = None
-        last_error: RuntimeError | None = None
-        for provider in self._providers:
+        providers, last_error = self._in_order()
+        for at, provider in providers:
             emitted = False
             try:
                 if isinstance(provider, StreamingChatModel):
@@ -689,15 +754,25 @@ class FailoverChatProvider:
                     reply = provider.reply(user_text, context_summary, conversation_history)
                     emitted = True
                     yield reply.content
+                self._resting.pop(at, None)
                 if last_error is not None:
                     self._last_fallback = self._fallback(provider, last_error)
                 return
             except RuntimeError as exc:
+                self._note_failure(at, exc)
                 if emitted:
                     raise RuntimeError("The streamed response was interrupted.") from exc
                 last_error = exc
         detail = f" Last error: {last_error}" if last_error else ""
         raise RuntimeError(f"All configured chat providers are unavailable.{detail}") from last_error
+
+
+def stays_on_this_pc(model: ChatModel) -> bool:
+    """Whether a provider answers without sending anything away from this computer."""
+
+    if isinstance(model, FailoverChatProvider):
+        return all(stays_on_this_pc(provider) for provider in model.providers)
+    return isinstance(model, (DeterministicWellbeingResponder, OllamaChatProvider))
 
 
 def local_chat_provider() -> tuple[ChatModel, str]:
@@ -807,8 +882,7 @@ class VercelChatGateway:
                 "context_summary": context_summary,
                 "history": [
                     {"role": role, "content": content}
-                    for role, content in conversation_history[-12:]
-                    if role in {"user", "assistant"} and content.strip()
+                    for role, content in recent_history(conversation_history)
                 ],
             }
         ).encode("utf-8")
@@ -852,8 +926,7 @@ class VercelChatGateway:
                 "context_summary": context_summary,
                 "history": [
                     {"role": role, "content": content}
-                    for role, content in conversation_history[-12:]
-                    if role in {"user", "assistant"} and content.strip()
+                    for role, content in recent_history(conversation_history)
                 ],
             }
         ).encode("utf-8")

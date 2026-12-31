@@ -33,7 +33,7 @@ WORDS_LABELS = (
 )  # fmt: skip
 
 
-def _open_model(path: Path) -> Any:
+def open_model(path: Path) -> Any:
     import onnxruntime as ort  # type: ignore[reportMissingImports]
 
     ort.set_default_logger_severity(3)
@@ -95,7 +95,7 @@ class VoiceToneReader:
 
     def load(self) -> Any:
         if self._session is None:
-            self._session = _open_model(models.model_file(VOICE_MODEL, "onnx/model_q4.onnx"))
+            self._session = open_model(models.model_file(VOICE_MODEL, "onnx/model_q4.onnx"))
         return self._session
 
     def read(self, samples: Any) -> dict[str, float]:
@@ -124,7 +124,7 @@ class WordsReader:
                 str(models.model_file(WORDS_MODEL, "onnx/tokenizer.json"))
             )
             self._tokenizer.enable_truncation(self.LONGEST)
-            self._session = _open_model(models.model_file(WORDS_MODEL, "onnx/model_quantized.onnx"))
+            self._session = open_model(models.model_file(WORDS_MODEL, "onnx/model_quantized.onnx"))
         return self._session
 
     def read(self, text: str) -> dict[str, float]:

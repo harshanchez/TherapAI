@@ -99,7 +99,7 @@ ListView {
         horizontalAlignment: Text.AlignHCenter
         color: Theme.muted
         font.pixelSize: Theme.section
-        text: "What feels most important right now?"
+        text: "Talk or type whenever you're ready."
     }
 
     Rectangle {

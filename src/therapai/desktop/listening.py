@@ -9,7 +9,17 @@ import logging
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QIODevice, QObject, QThread, Signal, Slot
+from PySide6.QtCore import (
+    QByteArray,
+    QIODevice,
+    QMetaObject,
+    QObject,
+    Qt,
+    QThread,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtMultimedia import QAudioDevice, QAudioFormat, QAudioSource, QMediaDevices, QtAudio
 
 from therapai.desktop import models
@@ -26,6 +36,9 @@ LONGEST_MESSAGE = 120
 QUIET_BEFORE_STOPPING = 120
 # The first sound of a sentence comes before the model is sure that someone is talking.
 LEAD_IN = 0.4
+# Opening a microphone takes up to half a second, long enough to lose the first word. A paused
+# one hears nothing and is back in a few milliseconds, so it waits like that between messages.
+PAUSED_MILLISECONDS = 2 * 60_000
 
 
 def microphone() -> QAudioDevice:
@@ -120,17 +133,23 @@ class _Microphone(QObject):
         super().__init__()
         self._source: QAudioSource | None = None
         self._stream: QIODevice | None = None
+        self._device = QByteArray()
         self._format = QAudioFormat()
         self._round = 0
 
     @Slot(int)
     def open(self, started: int) -> None:
-        self.close()
         device = microphone()
+        if self._resume(device):
+            self._round = started
+            self.opened.emit(started)
+            return
+        self.close()
         if device.isNull():
             self.failed.emit(started, "No microphone was found. Connect one and try again.")
             return
         self._round = started
+        self._device = device.id()
         self._format = QAudioFormat()
         self._format.setSampleRate(SAMPLE_RATE)
         self._format.setChannelCount(1)
@@ -146,6 +165,19 @@ class _Microphone(QObject):
         self._stream.readyRead.connect(self._read)
         self.opened.emit(started)
 
+    def _resume(self, device: QAudioDevice) -> bool:
+        source = self._source
+        if source is None or device.isNull() or device.id() != self._device:
+            return False
+        source.resume()
+        return source.error() is QtAudio.Error.NoError
+
+    @Slot()
+    def pause(self) -> None:
+        if self._source is not None and self._stream is not None:
+            self._source.suspend()
+            self._stream.readAll()  # Nothing said before the pause may reach the next message.
+
     @Slot()
     def close(self) -> None:
         source, self._source, self._stream = self._source, None, None
@@ -160,11 +192,13 @@ class _Microphone(QObject):
             "The microphone could not be used. Check that Windows allows desktop apps to use it.",
         )
 
-    def _on_state_changed(self, state: QtAudio.State) -> None:
+    # Without arguments: Qt cannot convert the state for Python, and would drop the call.
+    @Slot()
+    def _on_state_changed(self) -> None:
         source = self._source
         if (
             source is not None
-            and state is QtAudio.State.StoppedState
+            and source.state() is QtAudio.State.StoppedState
             and source.error() is not QtAudio.Error.NoError
         ):
             self._fail()
@@ -184,6 +218,7 @@ class Listener(QObject):
     failed = Signal(str)
     # Requests to the microphone's thread. A round number keeps late sound out of the next message.
     _open = Signal(int)
+    _pause = Signal()
     _close = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -197,10 +232,15 @@ class Listener(QObject):
         self._round = 0
         self._microphone = _Microphone()
         self._open.connect(self._microphone.open)
+        self._pause.connect(self._microphone.pause)
         self._close.connect(self._microphone.close)
         self._microphone.opened.connect(self._on_opened)
         self._microphone.heard.connect(self._on_heard)
         self._microphone.failed.connect(self._on_failed)
+        self._paused = QTimer(self)
+        self._paused.setSingleShot(True)
+        self._paused.setInterval(PAUSED_MILLISECONDS)
+        self._paused.timeout.connect(self._close)
         self._thread = QThread()
         self._microphone.moveToThread(self._thread)
         self._thread.start()
@@ -217,25 +257,40 @@ class Listener(QObject):
         if detector is not None:
             detector.reset()
         self._on = True
+        self._paused.stop()
         self._open.emit(self._round)
 
     def stop(self) -> None:
+        """Hear nothing more. The microphone stays ready for the next message for a while."""
+
         self._round += 1
         if self._on:
             self._on = False
-            self._close.emit()
+            self._pause.emit()
+            self._paused.start()
         self._kept, self._kept_count, self._quiet_count = [], 0, 0
         self._set_talking(False)
 
     def finish(self) -> Any:
-        """Close the microphone and return everything it heard."""
+        """Stop listening and return everything that was heard."""
 
         samples = np.concatenate(self._kept) if self._kept else np.zeros(0, dtype="float32")
         self.stop()
         return samples
 
+    def leave(self) -> None:
+        """Close the microphone completely."""
+
+        self.stop()
+        self._paused.stop()
+        self._close.emit()
+
     def close(self) -> None:
         self.stop()
+        self._paused.stop()
+        QMetaObject.invokeMethod(
+            self._microphone, "close", Qt.ConnectionType.BlockingQueuedConnection
+        )
         self._thread.quit()
         self._thread.wait()
 

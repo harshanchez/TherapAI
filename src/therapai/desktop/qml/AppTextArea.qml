@@ -15,6 +15,8 @@ ScrollView {
     readonly property alias inputFocused: input.activeFocus
     signal submitted()
 
+    function focusInput() { input.forceActiveFocus(); input.cursorPosition = input.length }
+
     contentWidth: availableWidth
 
     TextArea {

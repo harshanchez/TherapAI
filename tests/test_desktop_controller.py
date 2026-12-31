@@ -9,7 +9,7 @@ from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 
-from therapai.application.service import GREETINGS, TherapAIService
+from therapai.application.service import TherapAIService
 from therapai.desktop.camera import SharedCameraView
 from therapai.desktop.controller import DesktopController
 from therapai.desktop.emotion import EMOTIEFF_MODEL_VERSION, EmotionAnalyzer
@@ -665,7 +665,7 @@ def test_failed_reply_removes_the_unsent_message(
     service.close()
 
 
-def test_greeting_appears_at_once_without_a_chat_request(
+def test_starting_shows_no_greeting_and_sends_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     controller, service = make_controller(tmp_path)
@@ -677,11 +677,39 @@ def test_greeting_appears_at_once_without_a_chat_request(
 
     controller.set_age_confirmed(True)
 
-    [(role, greeting)] = displayed_messages(controller)
-    assert role == "assistant"
-    assert greeting in GREETINGS
+    assert displayed_messages(controller) == []
+    assert service.list_conversations() == []
     assert controller._is_thinking is False
     assert controller._status == "Ready when you are."
+    controller.close()
+    service.close()
+
+
+def test_the_last_chat_is_shown_and_continued_at_the_next_start(tmp_path: Path) -> None:
+    controller, service = make_controller(tmp_path)
+    earlier = service.create_conversation()
+    service.send_message(earlier.id, "My exam is on Monday.")
+
+    controller.set_age_confirmed(True)
+
+    assert displayed_messages(controller)[0] == ("user", "My exam is on Monday.")
+    assert controller._conversation_id == earlier.id
+
+    controller.new_chat()
+
+    assert displayed_messages(controller) == []
+    assert controller._conversation_id is None
+    assert service.list_messages(earlier.id), "a new chat must not delete the old one"
+    controller.close()
+    service.close()
+
+
+def test_a_new_chat_waits_for_the_reply_on_its_way(tmp_path: Path) -> None:
+    controller, service = make_controller(tmp_path)
+    controller._apply_chat_result("Hello", "", False)
+    controller._is_thinking = True
+    controller.new_chat()
+    assert displayed_messages(controller)
     controller.close()
     service.close()
 
@@ -754,7 +782,7 @@ def test_age_and_camera_choices_are_remembered(tmp_path: Path) -> None:
     service.close()
 
 
-def test_returning_user_gets_a_new_conversation_at_start(
+def test_the_chat_is_opened_once_for_a_returning_user(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     controller, service = make_controller(tmp_path)

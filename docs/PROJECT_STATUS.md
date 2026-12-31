@@ -10,13 +10,31 @@ Last code audit: 31 December 2026.
   and provider-output checks for asserted conditions and directed medication changes.
 - Gemini direct chat from the owner-only secrets file, model failover, streamed
   provider responses held until output screening passes,
-  bounded continuations, conversation history, and a built-in greeting that uses no chat request.
+  and bounded continuations.
+- No greeting. Starting the app shows the last chat and carries on with it; "New chat" starts an
+  empty one and keeps the old one saved. The model receives the newest 40 messages (at most 16,000
+  characters) and is told when an hour or more has passed. Messages
+  answered in offline chat are left out of what a cloud model receives.
+- Long-term memory, on by default, with a switch in Settings:
+  - Notes: every six messages, and when a new chat starts, the lighter Gemini model turns new
+    messages into short notes (person, worry, goal, plan, what helps, about you).
+  - Search: a small local model (`gte-small`) finds the notes and past messages that fit what is
+    being said. At most five notes and three quotes go with a message, or twelve notes when the
+    person asks what is remembered.
+  - Control: "See what it remembers" lists every note and past chat. A note can be corrected, which
+    fixes it against later changes, or deleted. Deleting a chat deletes its notes.
+  - Left out: offline chat, crisis messages, notes that name a condition, and anything said while
+    memory was off. Chats from before this feature can be searched but are not sent for note-taking.
 - Explicit local mode with Ollama discovery and bounded development fallback.
 - Two ways of talking, chosen on the Talk screen or in Settings. **Hold to talk**: hold the
   button and let go to send; a quick press keeps listening until the next press. **Automatic**:
   press once, then a message is sent after a 1.5-second pause and listening resumes after each
   reply. Automatic listening ends with End, on leaving the Talk screen, on minimising, or after
-  two quiet minutes. The microphone is closed while TherapAI thinks and speaks.
+  two quiet minutes. The microphone is paused, and hears nothing, while TherapAI thinks and speaks.
+- The microphone stays paused for up to two minutes between messages, because opening it takes
+  0.4 to 0.7 seconds and resuming takes 0.01. In a test on public recordings, losing only the first
+  0.1 seconds of speech raised wrong words from 11.0% to 18.4%. It is closed completely on End, on
+  leaving the Talk screen, and on minimising.
 - Speech is turned into words on this PC by NVIDIA Parakeet v2. On public recordings it got
   11.0% of words wrong in Indian English and 16.1% in other accents; the previous Whisper
   `tiny.en` got 22.9% and 30.1%. A personal list of names and words, set in Settings, guides it.
@@ -36,12 +54,14 @@ Last code audit: 31 December 2026.
 - Direct chat uses `gemini-helium` first, then Groq's `openai/gpt-oss-120b` when
   `GROQ_API_KEY` is saved, then `gemini-3.5-flash-lite`. A quick network or 5xx failure
   is retried once. A rate limit or timeout (8 seconds for the first model, 12 for a backup)
-  is not retried; the next model answers. The interface names the model that answered.
+  is not retried; the next model answers. A model that timed out is skipped for ten minutes, unless
+  no other model can answer. The interface names the model that answered.
 - The Talk screen gives most of the window to the camera, with a smaller chat on its right
   and one large talk button, an orb that moves with the person's voice and with its own. It
   floats in front of a dusk valley drawn in depth layers that shift with the pointer. The camera
   view itself stays flat and still, and nothing moves while nothing is happening. Without a
   graphics card, plain versions of the orb and the frosted panels are drawn instead.
+- The camera picture is shown as in a mirror. Expression analysis still gets the unturned picture.
 - Prototype mood graph at the top of the Talk screen: two lines (low to good, quiet to
   lively) with a moving dot. It combines the expression, the tone of a voice message
   (a local four-label model plus loudness, pitch and pauses against the person's own earlier
@@ -82,6 +102,12 @@ Last code audit: 31 December 2026.
 
 ## Known issues
 
+- Memory was tested on one invented person and 30 invented messages, not on real use. The search
+  found the right note for 25 of 30 messages and the right quote for 24. Of 14 lines of small talk,
+  one brought up a note and seven brought up a quote, so an unneeded quote can be sent.
+- `gemini-helium` was overloaded on 31 December 2026: bare test requests took 30 seconds or failed
+  after 40. The first reply then waits 8 seconds, and later ones go straight to the backup model.
+
 Safety checks are fixed English patterns, not a risk assessment. They can miss indirect or
 misspelled language, do not route threats toward other people, and deliberately route some
 non-crisis mentions such as "I'm not suicidal". The phrase list still needs professional
@@ -109,6 +135,15 @@ spoken to the app through a microphone, and no person has judged the voices. Aut
 pause length and its behaviour in a noisy room or with loud speakers are therefore untested.
 The first reply after a quiet spell starts about 2 seconds later than the text, and later ones
 about half a second, mostly while Windows wakes the speakers.
+
+The first message after a quiet spell still waits for the microphone to open. The button says
+"One moment" until then, and words spoken before it changes are lost.
+
+Cleaning up noise before recognition (GTCRN and DPDFNet) was tested and made recognition worse, so
+it is not used. Google's `gemini-transcribe-1` got 10.3% and 14.8% of words wrong on the same 64
+public recordings, against 11.0% and 16.1% for the local model. Leaving out recordings with numbers,
+which the two write differently, it was 8.6% and 13.5% against 10.2% and 16.2%. It is not used, because it would
+send voice recordings off this PC.
 
 The personal word list is saved in the Windows preferences without encryption. Settings says so,
 and deleting all data clears it. The list guides the speech model; it does not train it. Real

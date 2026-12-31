@@ -160,3 +160,40 @@ class ChatReply:
     content: str
     safety_routed: bool
     reason: str | None = None
+
+
+# What a memory note can be about, with the words shown to the person.
+NOTE_KINDS = {
+    "person": "Person",
+    "worry": "Worry",
+    "goal": "Goal",
+    "plan": "Plan",
+    "helps": "What helps",
+    "about": "About you",
+}
+LONGEST_NOTE = 240
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryNote:
+    """One thing the person told TherapAI, kept between conversations."""
+
+    id: UUID
+    conversation_id: UUID
+    updated_at: datetime
+    kind: str
+    text: str
+    # A note the person corrected is never changed by a model afterwards.
+    corrected: bool = False
+
+    @classmethod
+    def create(cls, conversation_id: UUID, kind: str, text: str) -> MemoryNote:
+        known = kind if kind in NOTE_KINDS else "about"
+        return cls(uuid4(), conversation_id, utc_now(), known, cls.clean(text))
+
+    @staticmethod
+    def clean(text: str) -> str:
+        cleaned = " ".join(text.split())[:LONGEST_NOTE]
+        if not cleaned:
+            raise ValueError("A memory note cannot be empty.")
+        return cleaned

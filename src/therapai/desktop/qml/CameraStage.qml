@@ -99,24 +99,33 @@ Item {
             visible: stage.on
             color: Theme.background
         }
-        VideoOutput {
-            id: cameraPreview
-            objectName: "cameraPreview"
+        // People expect to see themselves as in a mirror. Only the picture is turned around:
+        // the expression model still gets it the way the camera sees it.
+        Item {
+            id: mirror
             anchors.fill: parent
-            visible: stage.on && (therapaiController.camera_mode !== "shared"
-                                  || therapaiController.shared_preview_backend === "video_sink")
-            fillMode: VideoOutput.PreserveAspectCrop
-            Component.onCompleted: videoSink.objectName = "cameraVideoSink"
-        }
-        SharedCameraView {
-            objectName: "sharedCameraPreview"
-            anchors.fill: parent
-            visible: stage.on && therapaiController.camera_mode === "shared"
-                     && therapaiController.shared_preview_backend === "painted"
-        }
-        FaceOutline {
-            anchors.fill: parent
-            visible: stage.live && stage.showOutline
+            transform: Scale { origin.x: mirror.width / 2; xScale: -1 }
+
+            VideoOutput {
+                id: cameraPreview
+                objectName: "cameraPreview"
+                anchors.fill: parent
+                visible: stage.on && (therapaiController.camera_mode !== "shared"
+                                      || therapaiController.shared_preview_backend === "video_sink")
+                fillMode: VideoOutput.PreserveAspectCrop
+                Component.onCompleted: videoSink.objectName = "cameraVideoSink"
+            }
+            SharedCameraView {
+                objectName: "sharedCameraPreview"
+                anchors.fill: parent
+                visible: stage.on && therapaiController.camera_mode === "shared"
+                         && therapaiController.shared_preview_backend === "painted"
+            }
+            FaceOutline {
+                objectName: "faceOutline"
+                anchors.fill: parent
+                visible: stage.live && stage.showOutline
+            }
         }
     }
 

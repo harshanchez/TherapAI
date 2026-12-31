@@ -61,6 +61,7 @@ None of these locations belongs in Git or OneDrive project source.
 - `desktop/controller.py` is the only QML-facing application state machine.
 - `application/service.py` owns use-case ordering, safety, and atomic chat persistence.
 - `persistence/sqlite.py` owns migrations and encrypted records.
+- `application/memory.py` owns what is remembered and recalled; `providers/notes.py` the note request.
 - `providers/chat.py` owns network/provider behavior and provider failover.
 - `desktop/emotion.py` owns model inference, geometry, quality, and temporal decisions.
 - `desktop/camera.py` owns Windows shared capture and shared preview painting.
@@ -76,9 +77,13 @@ model logic in QML.
 - Deterministic safety runs before a provider and screens its final response.
 - User and assistant messages are stored as one pair only after a valid final response.
 - Raw camera frames and audio recordings stay in memory and are never retained.
-- The microphone is closed while the assistant speaks, so it does not transcribe itself.
-- Gemini, or Groq as its backup, receives only text/history and one fresh uncertainty-labelled expression
+- The microphone is paused while the assistant speaks, so it does not transcribe itself. It stays
+  paused, not closed, between messages because reopening it loses the first word.
+- `TherapAIService.last_conversation` restores the last chat at start; `recent_history` in
+  `providers/chat.py` bounds what a model receives.
+- Gemini, or Groq as its backup, receives only text/history, fitting memory notes and quotes, and one fresh uncertainty-labelled expression
   snapshot captured immediately before send.
+- Anything that deletes messages outside `TherapAIService` must also call `Memory.forget_moments`.
 - Expression output is a visible-expression estimate, not an internal-state claim.
 - Vercel is stateless and requires authentication when `VERCEL` is set.
 - One Windows account/database equals one prototype profile.

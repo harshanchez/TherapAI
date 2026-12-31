@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from pathlib import Path
 from threading import RLock
@@ -14,6 +16,7 @@ from therapai.domain.models import (
     Conversation,
     ExpressionCorrection,
     ExpressionObservation,
+    MemoryNote,
     Message,
     MessageRole,
 )
@@ -94,6 +97,7 @@ class SQLiteRepository:
         else:
             profile_id = UUID(profile_row["value"])
         self._profile_id = profile_id
+        self._migrate_memory()
 
         for table in ("check_ins", "conversations"):
             if "profile_id" not in self._column_names(table):
@@ -133,6 +137,31 @@ class SQLiteRepository:
             """
         )
         self._connection.commit()
+
+    def _migrate_memory(self) -> None:
+        first_time = not self._column_names("message_memory")
+        self._connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS memory_notes (
+              id TEXT PRIMARY KEY,
+              conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+              updated_at TEXT NOT NULL,
+              encrypted_payload TEXT NOT NULL,
+              encrypted_vector TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_memory_notes_conversation
+              ON memory_notes(conversation_id);
+            CREATE TABLE IF NOT EXISTS message_memory (
+              message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+              offline INTEGER NOT NULL DEFAULT 0,
+              noted INTEGER NOT NULL DEFAULT 0,
+              encrypted_vector TEXT
+            );
+            """
+        )
+        if first_time:
+            # Chats from before this feature can be searched here, but are not sent for note-taking.
+            self.mark_noted()
 
     def create_check_in(self, check_in: CheckIn) -> CheckIn:
         encrypted_note = self._cipher.encrypt(check_in.note) if check_in.note else None
@@ -218,8 +247,13 @@ class SQLiteRepository:
             self._connection.commit()
         return message
 
-    def create_message_pair(self, user_message: Message, assistant_message: Message) -> None:
-        """Persist one complete turn atomically so provider failures cannot leave orphan messages."""
+    def create_message_pair(
+        self, user_message: Message, assistant_message: Message, offline: bool = False
+    ) -> None:
+        """Persist one complete turn atomically so provider failures cannot leave orphan messages.
+
+        A turn answered offline is marked, so that it is never sent to a cloud service later.
+        """
 
         if user_message.conversation_id != assistant_message.conversation_id:
             raise ValueError("A chat turn must belong to one conversation.")
@@ -244,27 +278,178 @@ class SQLiteRepository:
                         for message in (user_message, assistant_message)
                     ],
                 )
+                if offline:
+                    self._connection.executemany(
+                        "INSERT INTO message_memory(message_id, offline, noted) VALUES (?, 1, 1)",
+                        [(str(user_message.id),), (str(assistant_message.id),)],
+                    )
                 self._connection.commit()
             except Exception:
                 self._connection.rollback()
                 raise
 
-    def list_messages(self, conversation_id: UUID) -> list[Message]:
+    def list_messages(
+        self, conversation_id: UUID, latest: int | None = None, *, without_offline: bool = False
+    ) -> list[Message]:
+        """Return messages in order, or only the latest ones."""
+
         with self._lock:
             rows = self._connection.execute(
-                "SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC",
-                (str(conversation_id),),
+                "SELECT * FROM messages WHERE conversation_id = ? AND (? OR id NOT IN "
+                "(SELECT message_id FROM message_memory WHERE offline = 1)) "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (str(conversation_id), not without_offline, -1 if latest is None else latest),
             ).fetchall()
-        return [
-            Message(
+        return [self._message(row) for row in reversed(rows)]
+
+    def _message(self, row: sqlite3.Row) -> Message:
+        return Message(
+            id=UUID(row["id"]),
+            conversation_id=UUID(row["conversation_id"]),
+            created_at=datetime.fromisoformat(row["created_at"]),
+            role=MessageRole(row["role"]),
+            content=self._cipher.decrypt(row["encrypted_content"]),
+        )
+
+    def delete_conversation(self, conversation_id: UUID) -> None:
+        """Delete one chat. Its messages, notes and search entries go with it."""
+
+        self._write("DELETE FROM conversations WHERE id = ?", (str(conversation_id),))
+
+    # Memory: notes about the person, and which past messages can be searched.
+
+    def _write(self, statement: str, *rows: tuple[object, ...]) -> int:
+        with self._lock:
+            try:
+                changed = self._connection.executemany(statement, rows).rowcount
+                self._connection.commit()
+            except Exception:
+                self._connection.rollback()
+                raise
+        return changed
+
+    def _seal(self, vector: bytes | None) -> str | None:
+        """Encrypt a search entry, because the original words can be guessed from one."""
+
+        return None if vector is None else self._cipher.encrypt(base64.b64encode(vector).decode())
+
+    def _unseal(self, sealed: str | None) -> bytes | None:
+        return None if sealed is None else base64.b64decode(self._cipher.decrypt(sealed))
+
+    def _note_row(self, note: MemoryNote, vector: bytes | None) -> tuple[object, ...]:
+        payload = {"kind": note.kind, "text": note.text, "corrected": note.corrected}
+        return (
+            str(note.conversation_id),
+            note.updated_at.isoformat(),
+            self._cipher.encrypt(json.dumps(payload)),
+            self._seal(vector),
+            str(note.id),
+        )
+
+    def add_note(self, note: MemoryNote, vector: bytes | None = None) -> None:
+        self._write(
+            "INSERT INTO memory_notes(conversation_id, updated_at, encrypted_payload, "
+            "encrypted_vector, id) VALUES (?, ?, ?, ?, ?)",
+            self._note_row(note, vector),
+        )
+
+    def change_note(self, note: MemoryNote, vector: bytes | None = None) -> bool:
+        """Save a changed note. A note that was deleted meanwhile stays deleted."""
+
+        return bool(
+            self._write(
+                "UPDATE memory_notes SET conversation_id = ?, updated_at = ?, "
+                "encrypted_payload = ?, encrypted_vector = ? WHERE id = ?",
+                self._note_row(note, vector),
+            )
+        )
+
+    def list_notes(self) -> list[tuple[MemoryNote, bytes | None]]:
+        """Return every note, newest first, with its search entry."""
+
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM memory_notes ORDER BY updated_at DESC, rowid DESC"
+            ).fetchall()
+        notes: list[tuple[MemoryNote, bytes | None]] = []
+        for row in rows:
+            payload = json.loads(self._cipher.decrypt(row["encrypted_payload"]))
+            note = MemoryNote(
                 id=UUID(row["id"]),
                 conversation_id=UUID(row["conversation_id"]),
-                created_at=datetime.fromisoformat(row["created_at"]),
-                role=MessageRole(row["role"]),
-                content=self._cipher.decrypt(row["encrypted_content"]),
+                updated_at=datetime.fromisoformat(row["updated_at"]),
+                kind=str(payload["kind"]),
+                text=str(payload["text"]),
+                corrected=bool(payload["corrected"]),
             )
-            for row in rows
-        ]
+            notes.append((note, self._unseal(row["encrypted_vector"])))
+        return notes
+
+    def delete_note(self, note_id: UUID) -> None:
+        self._write("DELETE FROM memory_notes WHERE id = ?", (str(note_id),))
+
+    def delete_notes(self) -> None:
+        self._write("DELETE FROM memory_notes", ())
+
+    def _person_messages(self, condition: str) -> list[Message]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT m.* FROM messages m LEFT JOIN message_memory k ON k.message_id = m.id "
+                f"WHERE m.role = 'user' AND COALESCE(k.offline, 0) = 0 AND {condition} "
+                "ORDER BY m.created_at, m.rowid"
+            ).fetchall()
+        return [self._message(row) for row in rows]
+
+    def messages_to_note(self) -> list[Message]:
+        """What the person said that no notes were taken from yet."""
+
+        return self._person_messages("COALESCE(k.noted, 0) = 0")
+
+    def mark_noted(self, messages: Iterable[Message] | None = None) -> None:
+        """Take no notes from these messages, or from anything said so far."""
+
+        with self._lock:
+            ids = (
+                [row["id"] for row in self._connection.execute("SELECT id FROM messages")]
+                if messages is None
+                else [str(message.id) for message in messages]
+            )
+        self._write(
+            "INSERT INTO message_memory(message_id, noted) SELECT id, 1 FROM messages "
+            "WHERE id = ? ON CONFLICT(message_id) DO UPDATE SET noted = 1",
+            *[(item,) for item in ids],
+        )
+
+    def messages_to_index(self) -> list[Message]:
+        """What the person said that cannot be searched yet."""
+
+        return self._person_messages("k.encrypted_vector IS NULL")
+
+    def save_message_vectors(self, vectors: Mapping[UUID, bytes]) -> None:
+        """Make messages searchable. An empty entry means there is nothing worth finding."""
+
+        self._write(
+            "INSERT INTO message_memory(message_id, encrypted_vector) SELECT id, ? FROM messages "
+            "WHERE id = ? ON CONFLICT(message_id) DO UPDATE SET "
+            "encrypted_vector = excluded.encrypted_vector",
+            *[(self._seal(vector), str(message_id)) for message_id, vector in vectors.items()],
+        )
+
+    def message_vectors(self) -> list[tuple[UUID, bytes]]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT message_id, encrypted_vector FROM message_memory "
+                "WHERE encrypted_vector IS NOT NULL AND offline = 0"
+            ).fetchall()
+        opened = [(UUID(row["message_id"]), self._unseal(row["encrypted_vector"])) for row in rows]
+        return [(message_id, vector) for message_id, vector in opened if vector]
+
+    def get_message(self, message_id: UUID) -> Message | None:
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM messages WHERE id = ?", (str(message_id),)
+            ).fetchone()
+        return None if row is None else self._message(row)
 
     def create_expression_observation(
         self, observation: ExpressionObservation
@@ -461,6 +646,16 @@ class SQLiteRepository:
                 }
                 for correction in self.list_expression_corrections()
             ],
+            "memory_notes": [
+                {
+                    "id": str(note.id),
+                    "updated_at": note.updated_at.isoformat(),
+                    "kind": note.kind,
+                    "text": note.text,
+                    "corrected": note.corrected,
+                }
+                for note, _vector in self.list_notes()
+            ],
             "personal_calibration": {
                 "enabled": self.personal_calibration_enabled(),
             },
@@ -468,6 +663,8 @@ class SQLiteRepository:
 
     def delete_all(self) -> None:
         with self._lock:
+            self._connection.execute("DELETE FROM memory_notes")
+            self._connection.execute("DELETE FROM message_memory")
             self._connection.execute(
                 "DELETE FROM messages WHERE conversation_id IN "
                 "(SELECT id FROM conversations WHERE profile_id = ?)",

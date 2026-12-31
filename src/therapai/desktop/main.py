@@ -14,9 +14,11 @@ from PySide6.QtMultimedia import QVideoSink
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuickControls2 import QQuickStyle
 
+from therapai.application.memory import Memory
 from therapai.application.service import TherapAIService
 from therapai.desktop.camera import SharedCameraView
 from therapai.desktop.controller import DesktopController
+from therapai.desktop.meaning import MeaningReader
 from therapai.desktop.voice import delete_leftover_recordings
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import (
@@ -25,6 +27,7 @@ from therapai.providers.chat import (
     desktop_chat_provider_from_secrets,
     local_chat_provider,
 )
+from therapai.providers.notes import note_taker_from_secrets
 from therapai.security.encryption import (
     TextCipher,
     development_key_from_environment,
@@ -46,7 +49,9 @@ def create_desktop_service() -> tuple[TherapAIService, str]:
         if not isinstance(cloud_provider, CloudProviderNotConfigured):
             provider = cloud_provider
             provider_label = "TherapAI Cloud · Gemini"
-    return TherapAIService(repository, provider), provider_label
+    note_taker = None if chat_mode in {"local", "cloud"} else note_taker_from_secrets()
+    memory = Memory(repository, MeaningReader(), note_taker)
+    return TherapAIService(repository, provider, memory), provider_label
 
 
 def use_app_font(application: QGuiApplication) -> None:

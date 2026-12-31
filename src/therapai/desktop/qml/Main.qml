@@ -43,6 +43,7 @@ ApplicationWindow {
     DeleteDialog { id: deleteDialog }
     ExpressionGuide { id: expressionGuide }
     MoodDetails { id: moodDetails }
+    MemorySheet { id: memorySheet }
 
     Item {
         id: everything
@@ -85,6 +86,7 @@ ApplicationWindow {
                 onReduceMotionChosen: on => root.reduceMotion = on
                 onShowOutlineChosen: on => preferences.showOutline = on
                 onDeleteRequested: deleteDialog.open()
+                onMemoryRequested: memorySheet.open()
                 onGuideRequested: expressionGuide.open()
             }
         }

@@ -39,14 +39,24 @@ closes workers, camera/model resources, repository, and declarative objects clea
 
 The app shall use the versioned TherapAI persona on every generative request, retain
 recent context, and show each response only after it is complete and screened. Each launch
-shall open one new session, after the 18+ confirmation, with a built-in greeting that sends
-nothing to a chat provider.
+shall carry on with the last chat, after the 18+ confirmation, without a greeting and without
+sending anything. The user shall be able to start a new chat without deleting the old one.
 
 Implementation: `providers/prompts.py`, `providers/chat.py`,
 `application/service.py`, `desktop/controller.py`.
 
-Acceptance: one stored greeting, no duplicate optimistic user bubble, bounded
+Acceptance: the last chat is restored, no duplicate optimistic user bubble, bounded
 continuation when a provider stops for length, and atomic storage of final message pairs.
+
+## PR-02a: Long-term memory
+
+TherapAI shall keep short notes about what the user said and find past messages that fit the
+current one. Search shall run on this PC and storage shall be encrypted. The user shall be able to
+see, correct and delete every note, delete any past chat with its notes, and turn memory off.
+Offline chat, crisis exchanges and named conditions shall never become notes.
+
+Acceptance: deleted chats and notes cannot come back, offline words never reach a cloud provider,
+a failed search or note request never blocks a reply, and TherapAI never claims to have forgotten.
 
 ## PR-03: Model selection and secrets
 
@@ -79,8 +89,8 @@ The user shall be able to choose between holding the button to talk and an autom
 conversation that takes turns by itself. English speech shall be transcribed locally from
 memory, never written to a file, and sent through the same chat path as typed text. Replies to
 spoken messages shall be read aloud in a natural voice the user can choose. The user may list
-names and words to help recognition. The microphone shall be closed while TherapAI speaks, and
-shall never stay open behind another screen or a minimised window.
+names and words to help recognition. The microphone shall hear nothing while TherapAI speaks, and
+shall never stay open or paused behind another screen or a minimised window.
 
 Implementation: `desktop/conversation.py`, `desktop/listening.py`, `desktop/voice.py`,
 `desktop/speaking.py`, `qml/TalkButton.qml`, `qml/VoiceSettings.qml`.

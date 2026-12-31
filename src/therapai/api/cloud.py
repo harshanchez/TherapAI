@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from therapai.domain.models import ChatReply
 from therapai.domain.safety import assess_message, screen_provider_reply
 from therapai.providers.chat import (
+    HISTORY_MESSAGES,
     ChatModel,
     CloudProviderNotConfigured,
     StreamingChatModel,
@@ -32,7 +33,7 @@ class CloudHistoryMessage(BaseModel):
 class CloudChatRequest(BaseModel):
     content: str = Field(min_length=1, max_length=8_000)
     context_summary: str | None = Field(default=None, max_length=4_000)
-    history: list[CloudHistoryMessage] = Field(default_factory=list, max_length=12)
+    history: list[CloudHistoryMessage] = Field(default_factory=list, max_length=HISTORY_MESSAGES)
 
 
 class CloudChatResponse(BaseModel):

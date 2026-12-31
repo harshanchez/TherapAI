@@ -269,3 +269,21 @@ def test_choosing_a_voice_plays_a_sample(talk: Talk) -> None:
     assert talk.said == [module.PREVIEW]
     talk.voice._speaker.finished.emit()
     assert talk.state == "idle"
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_leaving_also_closes_a_paused_microphone(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch, automatic: bool
+) -> None:
+    closed: list[bool] = []
+    if automatic:
+        start_automatic(talk)
+    else:
+        talk.hold(seconds=1)
+        talk.voice._listener.take(SPEECH)
+        talk.voice.release()
+    monkeypatch.setattr(talk.voice._listener, "leave", lambda: closed.append(True))
+    talk.settle()
+    assert not closed
+    talk.voice.leave()
+    assert closed

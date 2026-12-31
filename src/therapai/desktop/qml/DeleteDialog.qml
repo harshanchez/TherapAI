@@ -12,7 +12,7 @@ AppSheet {
     contentItem: ColumnLayout {
         spacing: 14
         AppText { heading: true; font.pixelSize: 22; text: dialog.title }
-        AppText { text: "This removes your check-ins, conversations and expression estimates from this PC. It cannot be undone." }
+        AppText { text: "This removes your check-ins, conversations, memories and expression estimates from this PC. It cannot be undone." }
         RowLayout {
             Layout.alignment: Qt.AlignRight
             Layout.topMargin: 8

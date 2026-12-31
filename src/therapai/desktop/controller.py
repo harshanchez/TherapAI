@@ -25,6 +25,7 @@ from therapai.desktop.camera import SharedCameraView, WindowsSharedCamera
 from therapai.desktop.conversation import VoiceConversation
 from therapai.desktop.emotion import EMOTIEFF_MODEL_VERSION, EmotionAnalyzer
 from therapai.desktop.frames import preview_pixel_metrics, qimage_to_bgr
+from therapai.desktop.memory import MemoryKeeper
 from therapai.desktop.messages import MessageListModel
 from therapai.desktop.mood import MoodTracker
 from therapai.providers.chat import (
@@ -32,6 +33,7 @@ from therapai.providers.chat import (
     local_chat_provider,
     test_gemini_connection_from_secrets,
 )
+from therapai.providers.notes import note_taker_from_secrets
 from therapai.security.secrets import secrets_file_path
 
 logger = logging.getLogger(__name__)
@@ -151,6 +153,10 @@ class DesktopController(QObject):
         self._emotion_analyzer = EmotionAnalyzer()
         self._refresh_personal_calibration()
         self._mood = MoodTracker(bool(self._settings.value("mood/enabled", True, type=bool)), self)
+        self._memory = MemoryKeeper(
+            service, bool(self._settings.value("memory/enabled", True, type=bool)), self
+        )
+        self._memory.chat_deleted.connect(self._leave_deleted_chat)
         self._voice = VoiceConversation(self._settings, self)
         self._voice.transcript.connect(self._apply_voice_transcript)
         self._voice.recorded.connect(self._mood.heard)
@@ -195,6 +201,15 @@ class DesktopController(QObject):
     @Property(QObject, constant=True)
     def mood(self) -> MoodTracker:
         return self._mood
+
+    @Property(QObject, constant=True)
+    def memory(self) -> MemoryKeeper:
+        return self._memory
+
+    @Slot(bool)
+    def set_memory_enabled(self, enabled: bool) -> None:
+        self._settings.setValue("memory/enabled", enabled)
+        self._memory.set_enabled(enabled)
 
     @Slot(bool)
     def set_mood_enabled(self, enabled: bool) -> None:
@@ -425,16 +440,45 @@ class DesktopController(QObject):
 
     @Slot()
     def resume_session(self) -> None:
-        """Open a conversation once per launch, for someone who has confirmed their age."""
+        """Carry on with the last chat, once per launch, for someone who confirmed their age."""
 
         if self._age_confirmed and not self._session_initialization_started:
             self._initialize_session()
 
     def _initialize_session(self) -> None:
         self._session_initialization_started = True
-        if self._conversation_id is None:
-            self._conversation_id = self._service.create_conversation("TherapAI session").id
-        self._history.append(("assistant", self._service.greet(self._conversation_id)))
+        self._memory.prepare()
+        last = self._service.last_conversation()
+        if last is not None:
+            self._conversation_id, messages = last
+            self._history = [(message.role.value, message.content) for message in messages]
+        self._refresh_messages()
+        self.state_changed.emit()
+
+    @Slot()
+    def new_chat(self) -> None:
+        """Start with an empty chat. The earlier one stays saved on this PC."""
+
+        if self._is_thinking:
+            return
+        self._voice.end()
+        self._conversation_id = None
+        self._history.clear()
+        self._refresh_messages()
+        self._status = ""
+        # The finished chat is remembered now, so the new one can already build on it.
+        self._memory.said(None)
+        self.state_changed.emit()
+
+    @Slot(str)
+    def _leave_deleted_chat(self, conversation_id: str) -> None:
+        if str(self._conversation_id) != conversation_id:
+            return
+        self._voice.end()
+        self._discard_next_reply = self._is_thinking
+        self._conversation_id = None
+        self._history.clear()
+        self._pending_message = ""
         self._refresh_messages()
         self.state_changed.emit()
 
@@ -442,6 +486,8 @@ class DesktopController(QObject):
     def reload_chat_secrets(self) -> None:
         provider, label = desktop_chat_provider_from_secrets()
         self._service.set_chat_model(provider)
+        self._service.memory.note_taker = note_taker_from_secrets()
+        self._memory.changed.emit()
         self._provider_label = label
         self._secrets_signature = self._current_secrets_signature()
         self._status = (
@@ -504,6 +550,8 @@ class DesktopController(QObject):
     def use_local_mode(self) -> None:
         provider, label = local_chat_provider()
         self._service.set_chat_model(provider)
+        self._service.memory.note_taker = None
+        self._memory.changed.emit()
         self._provider_label = label
         self._status = (
             "Using the installed local AI model."
@@ -545,7 +593,7 @@ class DesktopController(QObject):
         self._voice.sending()
         self._mood.said(content)
         if self._conversation_id is None:
-            self._conversation_id = self._service.create_conversation().id
+            self._conversation_id = self._service.create_conversation("TherapAI session").id
         wellbeing_context = self._wellbeing_context()
         self._pending_message = content.strip()
         self._streaming_reply = ""
@@ -666,6 +714,7 @@ class DesktopController(QObject):
             )
             self._status = f"Answered by {self._last_response_source}. Saved on this PC."
         self._voice.reply(content)
+        self._memory.said(self._conversation_id)
         self.state_changed.emit()
 
     def _drop_reply_to_deleted_chat(self) -> bool:
@@ -1502,6 +1551,7 @@ class DesktopController(QObject):
     @Slot()
     def delete_all_data(self) -> None:
         self._service.delete_all()
+        self._memory.refresh()
         self._mood.delete()
         self._voice.forget()
         self._discard_next_reply = self._is_thinking
@@ -1518,7 +1568,7 @@ class DesktopController(QObject):
         self._emotion_feedback_status = ""
         self._emotion_history_summary = self._format_emotion_history()
         self._status = (
-            "All local check-ins, conversations, expression readings, and corrections "
+            "All local check-ins, conversations, memories, expression readings, and corrections "
             "have been deleted."
         )
         self.state_changed.emit()
@@ -1529,5 +1579,6 @@ class DesktopController(QObject):
         self._shared_camera.close()
         self._voice.close()
         self._mood.close()
+        self._memory.close()
         self._executor.shutdown(wait=True, cancel_futures=True)
         self._emotion_analyzer.close()

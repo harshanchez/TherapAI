@@ -59,13 +59,13 @@ Without a Gemini key, cloud chat reports that Gemini is not configured. **Use lo
 explicitly selects an installed Ollama model when available, otherwise the bounded
 built-in development responder. TherapAI never downloads an Ollama model itself.
 
-Each cloud chat turn receives the user text, recent chat history, the latest check-in,
+Each cloud chat turn receives the user text, recent chat history, fitting memories, the latest check-in,
 and at most one fresh uncertainty-labelled expression snapshot captured just before
 send. Raw frames, recordings, and continuous sensor updates are never sent to Gemini or Groq.
 
 ## Data and privacy
 
-- Chat, check-ins, expression observations, and corrections are encrypted before
+- Chat, memories, check-ins, expression observations, and corrections are encrypted before
   local SQLite storage.
 - The encryption key is stored through Windows Credential Manager.
 - Voice recordings stay in memory and are never written to a file.

@@ -433,3 +433,90 @@ def test_failover_reports_which_model_answered(monkeypatch: MonkeyPatch) -> None
     assert provider.last_fallback is not None
     assert provider.last_fallback.answered_by == "GPT-OSS 120B on Groq"
     assert "did not begin responding" in provider.last_fallback.error
+
+
+def test_long_histories_keep_the_newest_messages_that_fit() -> None:
+    short = [("user", f"message {number}") for number in range(100)]
+    assert chat.recent_history(short) == short[-chat.HISTORY_MESSAGES :]
+    long = [("user", "x" * 7_000), ("assistant", "y" * 7_000), ("user", "z" * 7_000)]
+    assert chat.recent_history(long) == long[1:]
+    assert chat.recent_history([("system", "hidden"), ("user", " "), ("user", "hi")]) == [("user", "hi")]
+
+
+class Model:
+    """A chat model that answers, or fails with the given error, and counts how often it is asked."""
+
+    def __init__(self, label: str, error: RuntimeError | None = None) -> None:
+        self.label = label
+        self.error = error
+        self.asked = 0
+
+    def reply(
+        self,
+        user_text: str,
+        context_summary: str | None = None,
+        conversation_history: chat.ChatHistory = (),
+    ) -> chat.ChatReply:
+        self.asked += 1
+        if self.error:
+            raise self.error
+        return chat.ChatReply(f"{self.label} answers.", safety_routed=False)
+
+
+def ask(provider: chat.FailoverChatProvider, streamed: bool) -> str:
+    if streamed:
+        return "".join(provider.stream_reply("Hello"))
+    return provider.reply("Hello").content
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_a_model_that_timed_out_is_skipped_for_ten_minutes(
+    monkeypatch: MonkeyPatch, streamed: bool
+) -> None:
+    now = 1_000.0
+    monkeypatch.setattr(chat, "monotonic", lambda: now)
+    slow, backup = Model("Slow", chat.ChatTimeoutError("Too slow.")), Model("Backup")
+    provider = chat.FailoverChatProvider((slow, backup))
+    assert ask(provider, streamed) == "Backup answers."
+
+    now += 599
+    slow.error = None
+    assert ask(provider, streamed) == "Backup answers."
+    assert slow.asked == 1
+    assert provider.last_fallback is not None
+    assert provider.last_fallback.error == "Slow was too slow, so it is skipped for 1 more minute."
+
+    now += 1
+    assert ask(provider, streamed) == "Slow answers."
+    assert provider.last_fallback is None
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_a_skipped_model_is_still_the_last_resort(streamed: bool) -> None:
+    slow, backup = Model("Slow", chat.ChatTimeoutError("Too slow.")), Model("Backup")
+    provider = chat.FailoverChatProvider((slow, backup))
+    ask(provider, streamed)
+    slow.error, backup.error = None, RuntimeError("Quota reached.")
+    assert ask(provider, streamed) == "Slow answers."
+    backup.error = None
+    assert ask(provider, streamed) == "Slow answers.", "answering ends the rest"
+
+
+def test_other_failures_do_not_make_a_model_wait() -> None:
+    busy, backup = Model("Busy", RuntimeError("HTTP 503.")), Model("Backup")
+    provider = chat.FailoverChatProvider((busy, backup))
+    ask(provider, True)
+    busy.error = None
+    assert ask(provider, True) == "Busy answers."
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), URLError(TimeoutError())])
+def test_a_slow_service_is_reported_as_a_timeout(
+    monkeypatch: MonkeyPatch, error: Exception
+) -> None:
+    def slow(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(chat, "urlopen", slow)
+    with pytest.raises(chat.ChatTimeoutError):
+        list(chat.gemini_chat_provider("test-key").stream_reply("Hello"))

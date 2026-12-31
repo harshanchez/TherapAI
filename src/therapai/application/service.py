@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import random
+import logging
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from uuid import UUID
 
+from therapai.application.memory import Memory
 from therapai.domain.models import (
     ChatReply,
     CheckIn,
@@ -17,20 +19,49 @@ from therapai.domain.models import (
 )
 from therapai.domain.safety import assess_message, screen_provider_reply
 from therapai.persistence.sqlite import SQLiteRepository
-from therapai.providers.chat import ChatHistory, ChatModel, StreamingChatModel
-
-GREETINGS = (
-    "Hi, I'm TherapAI. What's on your mind?",
-    "Hi, I'm TherapAI. Where would you like to start?",
-    "Hello, I'm TherapAI. How has your day been so far?",
-    "Hello, I'm TherapAI. Start wherever you like, big or small.",
+from therapai.providers.chat import (
+    HISTORY_MESSAGES,
+    ChatHistory,
+    ChatModel,
+    StreamingChatModel,
+    stays_on_this_pc,
 )
+
+logger = logging.getLogger(__name__)
+
+# Shorter breaks are part of one sitting and are not worth mentioning to the model.
+NOTICEABLE_BREAK = timedelta(hours=1)
+MESSAGES_SHOWN_AT_START = 200
+
+
+def _time_since(last: datetime) -> str | None:
+    """Tell the model about a break, so it does not treat an old message as just said."""
+
+    passed = datetime.now().astimezone() - last
+    if passed < NOTICEABLE_BREAK:
+        return None
+    hours = int(passed.total_seconds() // 3600)
+    amount, unit = (hours // 24, "day") if hours >= 24 else (hours, "hour")
+    return (
+        f"The user's previous message in this conversation was {amount} {unit}"
+        f"{'' if amount == 1 else 's'} ago. This is a new sitting of the same conversation."
+    )
+
+
+def _from_the_person(messages: list[Message]) -> list[Message]:
+    """Start at the person's first message; earlier versions stored a built-in greeting first."""
+
+    first = next((at for at, item in enumerate(messages) if item.role is MessageRole.USER), None)
+    return [] if first is None else messages[first:]
 
 
 class TherapAIService:
-    def __init__(self, repository: SQLiteRepository, chat_model: ChatModel) -> None:
+    def __init__(
+        self, repository: SQLiteRepository, chat_model: ChatModel, memory: Memory | None = None
+    ) -> None:
         self._repository = repository
         self._chat_model = chat_model
+        self.memory = memory or Memory(repository)
 
     def create_check_in(self, mood: int, energy: int, stress: int, note: str | None) -> CheckIn:
         return self._repository.create_check_in(CheckIn.create(mood, energy, stress, note))
@@ -101,18 +132,12 @@ class TherapAIService:
         content: str,
         context_summary: str | None = None,
     ) -> ChatReply:
-        history = [
-            (message.role.value, message.content)
-            for message in self._repository.list_messages(conversation_id)[-12:]
-            if message.role in {MessageRole.USER, MessageRole.ASSISTANT}
-        ]
-        reply = assess_message(content) or screen_provider_reply(
-            self._chat_model.reply(content, context_summary, history)
-        )
-        self._repository.create_message_pair(
-            Message.create(conversation_id, MessageRole.USER, content),
-            Message.create(conversation_id, MessageRole.ASSISTANT, reply.content),
-        )
+        model = self._chat_model
+        reply = assess_message(content)
+        if reply is None:
+            context, history = self._background(model, conversation_id, content, context_summary)
+            reply = screen_provider_reply(model.reply(content, context, history))
+        self._save_turn(model, conversation_id, content, reply)
         return reply
 
     def send_message_stream(
@@ -124,52 +149,87 @@ class TherapAIService:
     ) -> ChatReply:
         """Show and retain only the screened reply; unscreened provider text never reaches the UI."""
 
-        history = [
-            (message.role.value, message.content)
-            for message in self._repository.list_messages(conversation_id)[-12:]
-            if message.role in {MessageRole.USER, MessageRole.ASSISTANT}
-        ]
-        reply = assess_message(content) or self._screened_provider_reply(
-            content, context_summary, history
-        )
+        model = self._chat_model
+        reply = assess_message(content)
+        if reply is None:
+            context, history = self._background(model, conversation_id, content, context_summary)
+            reply = self._screened_provider_reply(model, content, context, history)
         on_update(reply.content)
+        self._save_turn(model, conversation_id, content, reply)
+        return reply
+
+    def _save_turn(
+        self, model: ChatModel, conversation_id: UUID, content: str, reply: ChatReply
+    ) -> None:
         self._repository.create_message_pair(
             Message.create(conversation_id, MessageRole.USER, content),
             Message.create(conversation_id, MessageRole.ASSISTANT, reply.content),
+            offline=stays_on_this_pc(model),
         )
-        return reply
 
-    def greet(self, conversation_id: UUID) -> str:
-        """Open a conversation with a built-in line, which costs no request and works offline."""
+    def delete_conversation(self, conversation_id: UUID) -> None:
+        """Delete one chat with the notes that were taken from it."""
 
-        if self._repository.list_messages(conversation_id):
-            raise RuntimeError("This conversation has already been opened.")
-        greeting = random.choice(GREETINGS)
-        self._repository.create_message(
-            Message.create(conversation_id, MessageRole.ASSISTANT, greeting)
+        self._repository.delete_conversation(conversation_id)
+        self.memory.forget_moments()
+
+    def last_conversation(self) -> tuple[UUID, list[Message]] | None:
+        """Return the newest conversation in which the person said something."""
+
+        for conversation in self._repository.list_conversations():
+            messages = _from_the_person(
+                self._repository.list_messages(conversation.id, MESSAGES_SHOWN_AT_START)
+            )
+            if messages:
+                return conversation.id, messages
+        return None
+
+    def _background(
+        self, model: ChatModel, conversation_id: UUID, content: str, context_summary: str | None
+    ) -> tuple[str | None, ChatHistory]:
+        """Collect what the model needs to carry on from where the conversation stopped.
+
+        What was said in offline chat stays out of anything a cloud service receives.
+        """
+
+        messages = _from_the_person(
+            self._repository.list_messages(
+                conversation_id, HISTORY_MESSAGES, without_offline=not stays_on_this_pc(model)
+            )
         )
-        return greeting
+        pause = _time_since(messages[-1].created_at) if messages else None
+        try:
+            remembered = self.memory.recall(
+                content,
+                before=messages[-1].content if messages else "",
+                known={message.id for message in messages},
+                opening=not messages or pause is not None,
+            )
+        except Exception:
+            logger.warning("Memory could not be searched.")
+            remembered = None
+        context = "\n".join(part for part in (context_summary, pause, remembered) if part)
+        return context or None, [(message.role.value, message.content) for message in messages]
 
     def _screened_provider_reply(
         self,
+        model: ChatModel,
         content: str,
         context_summary: str | None,
         history: ChatHistory,
     ) -> ChatReply:
         """Hold the complete provider reply until the mandatory output screen has run."""
 
-        if not isinstance(self._chat_model, StreamingChatModel):
-            return screen_provider_reply(
-                self._chat_model.reply(content, context_summary, history)
-            )
+        if not isinstance(model, StreamingChatModel):
+            return screen_provider_reply(model.reply(content, context_summary, history))
         assembled = "".join(
             delta
-            for delta in self._chat_model.stream_reply(content, context_summary, history)
+            for delta in model.stream_reply(content, context_summary, history)
             if isinstance(delta, str)
         ).strip()
         if not assembled:
             raise RuntimeError("The chat provider returned an empty response.")
-        fallback = getattr(self._chat_model, "last_fallback", None)
+        fallback = getattr(model, "last_fallback", None)
         return screen_provider_reply(
             ChatReply(
                 assembled,
@@ -193,6 +253,7 @@ class TherapAIService:
 
     def delete_all(self) -> None:
         self._repository.delete_all()
+        self.memory.forget_moments()
 
     def close(self) -> None:
         self._repository.close()

@@ -28,10 +28,19 @@ GlassPanel {
         anchors.bottomMargin: 14
         spacing: 12
 
+        AppButton {
+            Layout.alignment: Qt.AlignRight
+            kind: "link"
+            text: "New chat"
+            Accessible.name: "Start a new chat"
+            visible: messages.count > 0
+            enabled: !therapaiController.is_thinking
+            onClicked: therapaiController.new_chat()
+        }
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            MessageList { anchors.fill: parent }
+            MessageList { id: messages; anchors.fill: parent }
         }
         // The box and its button share one rounded field.
         Rectangle {

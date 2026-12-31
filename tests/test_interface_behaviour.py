@@ -19,6 +19,8 @@ from test_interface import (
     interface,
 )
 
+from therapai.domain.models import MemoryNote
+
 __all__ = ["interface"]
 
 
@@ -524,3 +526,71 @@ def test_spoken_message_is_also_read_for_its_tone(
     interface.settle(300)
     assert len(heard) == 1 and heard[0] is samples
     assert ("user", "I'm fine") in interface.controller._history
+
+
+def test_camera_picture_acts_like_a_mirror(interface: Interface) -> None:
+    interface.show(TALK)
+    for name in ("cameraPreview", "sharedCameraPreview", "faceOutline"):
+        picture = interface.named(name)
+        left = picture.mapToScene(QPointF(0, 5))
+        right = picture.mapToScene(QPointF(picture.width(), 5))
+        assert left.x() > right.x(), f"{name} is not mirrored"
+        assert left.y() == pytest.approx(right.y())
+
+
+def test_a_new_chat_starts_empty(interface: Interface) -> None:
+    interface.show(TALK)
+    interface.controller._apply_chat_result("Hello", "", False)
+    interface.settle()
+    activate(interface, button(interface, "New chat"))
+    interface.settle()
+    assert interface.named("messagesView").property("count") == 0
+
+
+def remember(interface: Interface, *texts: str) -> None:
+    service = interface.controller._service
+    chat = service.create_conversation("TherapAI session").id
+    service.send_message(chat, "My sister is getting married")
+    interface.controller._conversation_id = chat
+    interface.controller._history = [("user", "My sister is getting married")]
+    for text in texts:
+        service._repository.add_note(MemoryNote.create(chat, "person", text))
+    interface.show(SETTINGS)
+    activate(interface, interface.named("seeMemory"))
+    interface.settle(300)
+
+
+def test_a_memory_note_can_be_corrected_and_deleted(interface: Interface) -> None:
+    remember(interface, "Has a sister, Tanvy.")
+    memory = interface.controller._memory
+    activate(interface, button(interface, "Correct"))
+    interface.named("noteText").setProperty("text", "Has a sister, Tanvi.")
+    activate(interface, button(interface, "Save"))
+    interface.settle()
+    assert [note["text"] for note in memory._notes] == ["Has a sister, Tanvi."]
+
+    activate(interface, button(interface, "Delete"))
+    assert len(memory._notes) == 1, "the first press only asks"
+    activate(interface, button(interface, "Delete this note?"))
+    interface.settle()
+    assert memory._notes == []
+    assert interface.named("nothingRemembered").isVisible()
+
+
+def test_the_open_chat_can_be_deleted(interface: Interface) -> None:
+    remember(interface, "Has a sister.")
+    activate(interface, interface.named("choice-Show-Past chats"))
+    activate(interface, button(interface, "Delete"))
+    activate(interface, button(interface, "Delete this chat and its notes?"))
+    interface.settle()
+    assert interface.controller._service.list_conversations() == []
+    assert interface.controller._conversation_id is None
+    assert interface.controller._history == []
+
+
+def test_memory_can_be_turned_off(interface: Interface, saved_settings: QSettings) -> None:
+    interface.show(SETTINGS)
+    activate(interface, interface.named("memoryToggle"))
+    assert not interface.controller._service.memory.enabled
+    saved_settings.sync()
+    assert saved_settings.value("memory/enabled", True, type=bool) is False

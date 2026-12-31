@@ -21,7 +21,7 @@ SHORTEST_RECORDING_SECONDS = 0.3
 # Let the last sound leave the room before the microphone opens again.
 ECHO_MILLISECONDS = 300
 # Fingers often lift during the last word.
-TAIL_MILLISECONDS = 200
+TAIL_MILLISECONDS = 350
 REST_AFTER_MILLISECONDS = 5 * 60_000
 
 PREVIEW = "Hi, it's good to hear from you. Take your time, there's no rush."
@@ -127,15 +127,17 @@ class VoiceConversation(QObject):
         self._session = False
         self._held = False
         self._interrupt()
-        self._listener.stop()
+        self._listener.leave()
         self._set_state("idle")
 
     @Slot()
     def leave(self) -> None:
-        """Never keep the microphone open behind another page or a minimised window."""
+        """Never keep the microphone behind another page or a minimised window."""
 
         if self._session or self._listener.on:
             self.end()
+        else:
+            self._listener.leave()  # It may be paused, ready for another message.
 
     # What the chat reports.
 

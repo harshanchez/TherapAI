@@ -7,8 +7,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QCoreApplication
-from PySide6.QtMultimedia import QAudioFormat
+from PySide6.QtCore import QByteArray, QCoreApplication
+from PySide6.QtMultimedia import QAudioFormat, QtAudio
 
 from therapai.desktop import listening
 from therapai.desktop.listening import (
@@ -199,3 +199,132 @@ def test_sound_errors_are_compared_with_the_type_qt_returns(module: str) -> None
     used = {"listening": listening, "speaking": speaking}[module].QtAudio
     assert type(QAudioSink().error()) is used.Error
     assert type(QAudioSink().state()) is used.State
+
+
+class FakeSource:
+    """Counts what is asked of the microphone, and delivers what the test puts in."""
+
+    made: list[FakeSource] = []
+
+    def __init__(self, *_args: Any) -> None:
+        self.calls: list[str] = []
+        self.problem = QtAudio.Error.NoError
+        self.waiting = b""
+        self.stateChanged = self.readyRead = SimpleNamespace(connect=lambda _slot: None)
+        FakeSource.made.append(self)
+
+    def start(self) -> FakeSource:
+        self.calls.append("start")
+        return self
+
+    def suspend(self) -> None:
+        self.calls.append("suspend")
+
+    def resume(self) -> None:
+        self.calls.append("resume")
+
+    def stop(self) -> None:
+        self.calls.append("stop")
+
+    def deleteLater(self) -> None:
+        pass
+
+    def error(self) -> QtAudio.Error:
+        return self.problem
+
+    def readAll(self) -> QByteArray:
+        waiting, self.waiting = self.waiting, b""
+        return QByteArray(waiting)
+
+
+@pytest.fixture
+def device(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    FakeSource.made = []
+    found = SimpleNamespace(
+        name=b"desk", isNull=lambda: False, isFormatSupported=lambda _format: True
+    )
+    found.id = lambda: QByteArray(found.name)
+    monkeypatch.setattr(listening, "microphone", lambda: found)
+    monkeypatch.setattr(listening, "QAudioSource", FakeSource)
+    return found
+
+
+def test_a_paused_microphone_resumes_instead_of_opening_again(device: SimpleNamespace) -> None:
+    """Opening takes up to half a second, which used to cut off the first word."""
+    microphone = listening._Microphone()
+    opened: list[int] = []
+    heard: list[Any] = []
+    microphone.opened.connect(opened.append)
+    microphone.heard.connect(lambda _round, samples: heard.append(samples))
+    microphone.open(1)
+    [source] = FakeSource.made
+    source.waiting = b"\1\0" * 100
+    microphone.pause()
+    microphone._read()
+    microphone.open(2)
+    assert FakeSource.made == [source]
+    assert source.calls == ["start", "suspend", "resume"]
+    assert opened == [1, 2]
+    assert sum(len(samples) for samples in heard) == 0, "sound from before the pause was kept"
+
+
+@pytest.mark.parametrize("change", ["other microphone", "broken"])
+def test_a_paused_microphone_that_changed_is_opened_afresh(
+    device: SimpleNamespace, change: str
+) -> None:
+    microphone = listening._Microphone()
+    microphone.open(1)
+    microphone.pause()
+    if change == "broken":
+        FakeSource.made[0].problem = QtAudio.Error.IOError
+    else:
+        device.name = b"headset"
+    microphone.open(2)
+    assert len(FakeSource.made) == 2
+    assert FakeSource.made[0].calls[-1] == "stop"
+    assert FakeSource.made[1].calls == ["start"]
+
+
+def test_the_microphone_is_paused_between_messages_and_closed_when_left(
+    device: SimpleNamespace, listener: Listener
+) -> None:
+    def settle() -> None:
+        for _ in range(50):
+            QCoreApplication.processEvents()
+            time.sleep(0.002)
+
+    listener.start()
+    settle()
+    listener.finish()
+    settle()
+    assert FakeSource.made[0].calls == ["start", "suspend"]
+    listener.leave()
+    settle()
+    assert FakeSource.made[0].calls == ["start", "suspend", "stop"]
+
+
+def test_a_microphone_left_paused_is_closed_after_a_while(
+    device: SimpleNamespace, listener: Listener
+) -> None:
+    listener._paused.setInterval(10)
+    listener.start()
+    listener.stop()
+    for _ in range(50):
+        QCoreApplication.processEvents()
+        time.sleep(0.002)
+    assert FakeSource.made[0].calls[-1] == "stop"
+
+
+def test_a_microphone_that_stops_working_is_noticed(device: SimpleNamespace) -> None:
+    microphone = listening._Microphone()
+    # Qt cannot pass its state to Python, so a slot that asks for it is never called.
+    assert microphone.metaObject().indexOfSlot("_on_state_changed()") >= 0
+    problems: list[str] = []
+    microphone.failed.connect(lambda _round, message: problems.append(message))
+    microphone.open(1)
+    [source] = FakeSource.made
+    source.state = lambda: QtAudio.State.StoppedState  # type: ignore[attr-defined]
+    source.problem = QtAudio.Error.IOError
+    microphone._on_state_changed()
+    assert len(problems) == 1
+    assert "could not be used" in problems[0]

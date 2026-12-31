@@ -15,16 +15,27 @@ TherapAI is an English-only, 18+ emotional-wellness companion. It may help a use
 ## Data boundary
 
 - Check-ins and chat messages are encrypted before local SQLite storage.
-- Chat history is retained locally until the user deletes all data.
+- Chat history is retained locally until the user deletes that chat or all data.
+- Memory notes and the search entries for past messages are encrypted in the same database. The
+  entries are treated as private text, because words can be guessed back from them.
+- While memory is on, new messages are sent to Gemini (or Groq as its backup) a second time to be
+  turned into notes. A few fitting notes and quotes from earlier chats go with later messages.
+  Settings explains this and can turn it off, and every note and chat can be deleted.
+- Crisis exchanges are never noted or looked up. Leaving them out is a cautious default that a
+  licensed professional must review, because it also means they are not followed up later.
+- Messages answered in offline chat are never sent to a cloud provider, not even later as history.
 - Webcam frames and microphone recordings are processed in memory on-device only and never written to disk.
 - In automatic mode the microphone listens until the person ends it, leaves the Talk screen, minimises the
   window, or stays quiet for two minutes. The screen shows whenever it is on.
+- Between messages the microphone may stay paused for up to two minutes. A paused microphone delivers no
+  sound to the app. Leaving the Talk screen or minimising closes it.
 - The spoken voice is computer-made, and Settings says so. It must not be used to imitate a real person.
 - The optional list of personal names and words is saved without encryption, which Settings states, and is
   removed with the rest of the data.
 - The resulting user message is retained as encrypted local chat history; raw voice transcripts are not stored separately.
 - Cloud sync is not enabled. During local prototype testing, a connected Gemini model receives only
-  the current chat input, bounded recent conversation history, the latest check-in, and one fresh,
+  the current chat input, bounded recent conversation history (the newest 40 messages of the open
+  chat, which can come from earlier days), how long ago the last message was, fitting memory notes and quotes, the latest check-in, and one fresh,
   uncertainty-labelled expression snapshot captured immediately before send. It never receives raw
   frames, audio, an expression history, or continuous sensor updates.
 - If the owner saves a Groq key, Groq receives that same content, and only when Gemini cannot answer.
