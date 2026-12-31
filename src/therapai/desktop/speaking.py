@@ -1,11 +1,13 @@
-"""TherapAI's voice: natural speech made on this PC, played one sentence at a time."""
+"""TherapAI's voice: speech from Gemini, or made on this PC, played while the rest is made."""
 
 from __future__ import annotations
 
 import logging
 import re
 from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -14,6 +16,7 @@ from PySide6.QtMultimedia import QAudioDevice, QAudioFormat, QAudioSink, QMediaD
 
 from therapai.desktop import models
 from therapai.desktop.listening import loudness
+from therapai.providers.speech import SPEECH_RATE, VoiceUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,8 @@ QUALITY_STEPS = 8
 PACE = 0.95
 PAUSE_AFTER_SENTENCE = 0.22
 LONGEST_PIECE = 220
+# Enough sound to start with that a slow moment on the network is not heard.
+FIRST_PIECE_SECONDS, NEXT_PIECE_SECONDS = 0.4, 0.25
 VOICE_RATE = 44_100
 KEEP_SPEAKERS_AWAKE_MILLISECONDS = 30_000
 
@@ -123,6 +128,54 @@ class VoiceMaker:
         return np.array(audio.samples, dtype="float32"), int(audio.sample_rate)
 
 
+class Resampler:
+    """Bring Gemini's sound to the speakers' rate. Pieces join without a click."""
+
+    UP, DOWN = Fraction(VOICE_RATE, SPEECH_RATE).as_integer_ratio()
+    REACH = 16  # How many sound values on each side shape a new one.
+
+    def __init__(self) -> None:
+        places = np.arange(2 * self.REACH) - (self.REACH - 1)
+        distance = places[None, :] - np.arange(self.UP)[:, None] / self.UP
+        shape = np.sinc(distance) * np.cos(np.pi * distance / (2 * self.REACH)) ** 2
+        self._shapes = (shape / shape.sum(axis=1, keepdims=True)).astype("float32")
+        self._held = np.zeros(self.REACH - 1, "float32")
+        self._at = 0
+
+    def add(self, samples: Any, last: bool = False) -> Any:
+        end = np.zeros(self.REACH if last else 0, "float32")
+        held = np.concatenate([self._held, samples, end])
+        room = (len(held) - 2 * self.REACH + 1) * self.UP - self._at
+        places = self._at + self.DOWN * np.arange(max(0, -(-room // self.DOWN)))
+        around = held[(places // self.UP)[:, None] + np.arange(2 * self.REACH)]
+        self._at += self.DOWN * len(places)
+        used, self._at = divmod(self._at, self.UP)
+        self._held = held[used:]
+        return (around * self._shapes[places % self.UP]).sum(axis=1)
+
+
+def even_pieces(sound: Iterable[bytes]) -> Iterator[Any]:
+    """Turn sound arriving in any size into pieces that suit the player."""
+
+    resampler, odd = Resampler(), b""
+    ready = np.zeros(0, "float32")
+    size = int(FIRST_PIECE_SECONDS * VOICE_RATE)
+    for chunk in sound:
+        chunk = odd + chunk
+        whole = len(chunk) // 2 * 2
+        chunk, odd = chunk[:whole], chunk[whole:]
+        samples = np.frombuffer(chunk, "<i2").astype("float32") / 32_768
+        ready = np.concatenate([ready, resampler.add(samples)])
+        while len(ready) >= size:
+            yield ready[:size]
+            ready, size = ready[size:], int(NEXT_PIECE_SECONDS * VOICE_RATE)
+    yield np.concatenate([ready, resampler.add(np.zeros(0, "float32"), last=True)])
+
+
+def with_pause(samples: Any, rate: int) -> Any:
+    return np.concatenate([samples, np.zeros(int(rate * PAUSE_AFTER_SENTENCE), dtype="float32")])
+
+
 def speakers() -> QAudioDevice:
     return QMediaDevices.defaultAudioOutput()
 
@@ -172,8 +225,6 @@ class _Player(QObject):
             self._unused.stop()
             self._feeder.start()
             self.started.emit(started)
-        quiet = np.zeros(int(rate * PAUSE_AFTER_SENTENCE), dtype="float32")
-        samples = np.concatenate([samples, quiet])
         step = max(1, rate // 20)
         self._levels += [loudness(samples[at : at + step]) for at in range(0, len(samples), step)]
         self._waiting.append(self._as_bytes(samples, rate))
@@ -261,10 +312,12 @@ class Speaker(QObject):
     started = Signal()
     finished = Signal()
     failed = Signal(str)
+    switched = Signal(str)  # Gemini could not speak, so this PC's voice does. Says why.
     level_changed = Signal(float)
     # A round number travels with each sentence so that a stopped reply stays stopped.
     _made = Signal(int, object, int, bool)
     _broke = Signal(int)
+    _gave_way = Signal(int, str)
     # Requests to the speakers' thread.
     _wake = Signal()
     _play = Signal(int, object, int, bool)
@@ -286,17 +339,26 @@ class Speaker(QObject):
         self._player.level_changed.connect(self._on_level)
         self._made.connect(self._on_made)
         self._broke.connect(self._on_broken)
+        self._gave_way.connect(self._on_gave_way)
         self._thread = QThread()
         self._player.moveToThread(self._thread)
         self._thread.start()
 
-    def prepare(self) -> None:
+    def prepare(self, own_voice: bool = True) -> None:
         """Get ready while the person is still talking or the reply is being written."""
 
-        self._executor.submit(self._load)
+        if own_voice:
+            self._executor.submit(self._load)
         self._wake.emit()
 
-    def say(self, text: str, voice: int = 0) -> None:
+    def say(
+        self,
+        text: str,
+        voice: int = 0,
+        gemini: Callable[[str], Iterator[bytes]] | None = None,
+    ) -> None:
+        """Read a reply aloud with Gemini when given, and with this PC's voice if that fails."""
+
         self.stop()
         pieces = sentences(text)
         if not pieces:
@@ -304,7 +366,7 @@ class Speaker(QObject):
             return
         self._busy = True
         self._wake.emit()
-        self._executor.submit(self._make_all, self._round, pieces, voice)
+        self._executor.submit(self._make_all, self._round, pieces, voice, gemini)
 
     def stop(self) -> None:
         self._round += 1
@@ -333,16 +395,49 @@ class Speaker(QObject):
         except Exception:
             logger.warning("The speaking voice is not available yet.")
 
-    def _make_all(self, started: int, pieces: list[str], voice: int) -> None:
+    def _make_all(
+        self,
+        started: int,
+        pieces: list[str],
+        voice: int,
+        gemini: Callable[[str], Iterator[bytes]] | None,
+    ) -> None:
         try:
+            if gemini is not None and self._stream(started, gemini(" ".join(pieces))):
+                return
             for number, piece in enumerate(pieces, 1):
                 if started != self._round:
                     return
                 samples, rate = self._maker.make(piece, voice)
+                samples = with_pause(samples, rate)
                 self._made.emit(started, samples, rate, number == len(pieces))
         except Exception:
             logger.exception("A reply could not be spoken.")
             self._broke.emit(started)
+
+    def _stream(self, started: int, sound: Iterator[bytes]) -> bool:
+        """Play Gemini's voice as it arrives. False means nothing was heard yet."""
+
+        waiting: Any | None = None
+        try:
+            for piece in even_pieces(sound):
+                if started != self._round:
+                    return True
+                if waiting is not None:
+                    self._made.emit(started, waiting, VOICE_RATE, False)
+                waiting = piece
+        except VoiceUnavailable as exc:
+            if waiting is None:
+                self._gave_way.emit(started, str(exc))
+                return False
+            self._broke.emit(started)  # Starting over in another voice would be confusing.
+            return True
+        finally:
+            close = getattr(sound, "close", None)
+            if close is not None:
+                close()
+        self._made.emit(started, with_pause(waiting, VOICE_RATE), VOICE_RATE, True)
+        return True
 
     # Back on the interface thread.
 
@@ -350,6 +445,11 @@ class Speaker(QObject):
     def _on_made(self, started: int, samples: Any, rate: int, last: bool) -> None:
         if started == self._round:
             self._play.emit(started, samples, rate, last)
+
+    @Slot(int, str)
+    def _on_gave_way(self, started: int, reason: str) -> None:
+        if started == self._round:
+            self.switched.emit(f"{reason} This PC's voice is speaking instead.")
 
     @Slot(int)
     def _on_started(self, started: int) -> None:

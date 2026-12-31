@@ -20,6 +20,7 @@ from test_interface import (
 )
 
 from therapai.domain.models import MemoryNote
+from therapai.providers.speech import GeminiVoice
 
 __all__ = ["interface"]
 
@@ -120,11 +121,36 @@ def test_voice_can_be_chosen_and_is_played(
     interface: Interface, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     played: list[int] = []
-    monkeypatch.setattr(interface.voice._speaker, "say", lambda _text, voice: played.append(voice))
+    monkeypatch.setattr(interface.voice._speaker, "say", lambda _text, voice, _gemini: played.append(voice))
     interface.show(SETTINGS)
     activate(interface, interface.named("choice-Voice-Voice 3"))
     assert played == [2]
     assert interface.voice.property("voice") == 2
+
+
+def test_gemini_voices_are_offered_only_when_gemini_can_speak(
+    interface: Interface, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    played: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        interface.voice._speaker,
+        "say",
+        lambda _text, voice, gemini: played.append((voice, gemini is not None)),
+    )
+    interface.show(SETTINGS)
+    assert not interface.named("voiceSource").isVisible()
+    assert interface.named("voiceChoice").isVisible()
+
+    interface.voice.use_gemini(GeminiVoice("key"))
+    interface.settle()
+    assert interface.named("geminiVoiceChoice").isVisible()
+    assert not interface.named("voiceChoice").isVisible()
+    activate(interface, interface.named("choice-Gemini voice-Soft"))
+    assert interface.voice.property("gemini_voice") == 1
+
+    activate(interface, interface.named("choice-Voice made by-This PC"))
+    assert interface.named("voiceChoice").isVisible()
+    assert played == [(0, True), (0, False)]
 
 
 def test_personal_words_are_saved_and_deleted_with_everything_else(interface: Interface) -> None:

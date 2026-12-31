@@ -88,7 +88,8 @@ Acceptance: deterministic fixtures pass for input routing and output screening.
 The user shall be able to choose between holding the button to talk and an automatic
 conversation that takes turns by itself. English speech shall be transcribed locally from
 memory, never written to a file, and sent through the same chat path as typed text. Replies to
-spoken messages shall be read aloud in a natural voice the user can choose. The user may list
+spoken messages shall be read aloud in a natural voice the user can choose, made by Gemini or on
+this PC. This PC's voice shall read support messages and take over when Gemini's fails. The user may list
 names and words to help recognition. The microphone shall hear nothing while TherapAI speaks, and
 shall never stay open or paused behind another screen or a minimised window.
 

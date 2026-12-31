@@ -90,8 +90,9 @@ for regression tests on that device; it cannot support population/fairness claim
 CPU utilization is derived from process CPU time rather than sampled whole-system
 telemetry. It is reproducible and dependency-free, but it is not an OS profiler.
 
-The prebuilt MediaPipe wheel may attempt diagnostic telemetry during task initialization
-even though TherapAI never uploads a frame. Use an OS firewall or disconnected machine
-when a test must guarantee no outbound attempt.
+The prebuilt MediaPipe library sends usage reports to Google and has no setting to stop it.
+`desktop/no_uploads.py` blocks the call that sends them before any landmarker is created, so its
+log shows "Failed to send to clearcut" about once a minute. That message is expected. Repeat a
+connection check in a real run after every MediaPipe update.
 
 See [fine-tuning readiness](fine-tuning-readiness.md) before proposing custom training.

@@ -40,13 +40,15 @@ stateless cloud API, domain safety, and provider code.
   table of readings. No Qt.
 - `desktop/tone.py`: local voice tone and words models, and loudness, pitch and pause measures.
 - `desktop/mood.py`: `MoodTracker`, which runs those models on its own worker and feeds QML.
+- `desktop/no_uploads.py`: stops the MediaPipe library from sending usage reports.
 - `desktop/calibration.py`: bounded opt-in score calibration from user corrections.
 - `desktop/conversation.py`: `VoiceConversation`, the state machine for both ways of talking. It
   owns the three parts below and is what the talk button and the voice settings use.
 - `desktop/listening.py`: the microphone, on its own thread, and the detector that notices when
   someone starts and stops talking (Silero).
 - `desktop/voice.py`: speech to words (Parakeet v2 through sherpa-onnx), with personal words.
-- `desktop/speaking.py`: replies to speech (Supertonic 3 through sherpa-onnx), and the speakers,
+- `providers/speech.py`: Gemini's spoken voices, streamed, with rests after limits and failures.
+- `desktop/speaking.py`: replies to speech (Gemini's, or Supertonic 3 through sherpa-onnx), and the speakers,
   on their own thread.
 - `desktop/models.py`: finds a pinned model file in the local cache or downloads it once.
 - `desktop/messages.py`: chat list model that reports only the rows that changed.
@@ -76,7 +78,7 @@ stateless cloud API, domain safety, and provider code.
    screens the output, and atomically stores the user/assistant pair.
 5. Provider streams are assembled in the service. The UI shows a thinking state until the
    complete reply passes output screening, then shows and persists only that reply.
-6. If the message was spoken, the final response is read aloud. The microphone is paused while
+6. If the message was spoken, the final response is read aloud, by Gemini or on this PC. The microphone is paused while
    TherapAI speaks, so it never hears itself. Pressing the button interrupts it.
 
 7. In the background, the message is made searchable, and notes are taken when enough was said.

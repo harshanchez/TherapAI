@@ -34,6 +34,7 @@ from therapai.providers.chat import (
     test_gemini_connection_from_secrets,
 )
 from therapai.providers.notes import note_taker_from_secrets
+from therapai.providers.speech import gemini_voice_from_secrets
 from therapai.security.secrets import secrets_file_path
 
 logger = logging.getLogger(__name__)
@@ -158,6 +159,8 @@ class DesktopController(QObject):
         )
         self._memory.chat_deleted.connect(self._leave_deleted_chat)
         self._voice = VoiceConversation(self._settings, self)
+        if self._provider_label.startswith("Gemini"):
+            self._voice.use_gemini(gemini_voice_from_secrets())
         self._voice.transcript.connect(self._apply_voice_transcript)
         self._voice.recorded.connect(self._mood.heard)
         self._voice.started.connect(self._mood.prepare_voice)
@@ -487,6 +490,7 @@ class DesktopController(QObject):
         provider, label = desktop_chat_provider_from_secrets()
         self._service.set_chat_model(provider)
         self._service.memory.note_taker = note_taker_from_secrets()
+        self._voice.use_gemini(gemini_voice_from_secrets())
         self._memory.changed.emit()
         self._provider_label = label
         self._secrets_signature = self._current_secrets_signature()
@@ -551,6 +555,7 @@ class DesktopController(QObject):
         provider, label = local_chat_provider()
         self._service.set_chat_model(provider)
         self._service.memory.note_taker = None
+        self._voice.use_gemini(None)
         self._memory.changed.emit()
         self._provider_label = label
         self._status = (
@@ -713,7 +718,7 @@ class DesktopController(QObject):
                 else self._provider_label
             )
             self._status = f"Answered by {self._last_response_source}. Saved on this PC."
-        self._voice.reply(content)
+        self._voice.reply(content, on_this_pc=safety_routed)
         self._memory.said(self._conversation_id)
         self.state_changed.emit()
 

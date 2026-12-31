@@ -23,6 +23,7 @@ from urllib.request import urlopen
 from platformdirs import user_cache_dir
 
 from therapai.desktop.calibration import PersonalExpressionCalibrator
+from therapai.desktop.no_uploads import block_uploads
 
 EMOTIEFF_MODEL_NAME = "enet_b2_8"
 EMOTIEFF_MODEL_VERSION = "emotiefflib-enet-b2-8-onnx-v1"
@@ -529,6 +530,7 @@ class EmotionAnalyzer:
                 "Install TherapAI with the vision extra."
             ) from exc
 
+        block_uploads()  # Before MediaPipe starts, because starting is what it reports first.
         self._cv2 = cv2
         self._np = np
         cache_dir = Path(user_cache_dir("TherapAI")) / "mediapipe"

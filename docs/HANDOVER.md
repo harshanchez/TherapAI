@@ -66,7 +66,8 @@ None of these locations belongs in Git or OneDrive project source.
 - `desktop/emotion.py` owns model inference, geometry, quality, and temporal decisions.
 - `desktop/camera.py` owns Windows shared capture and shared preview painting.
 - `desktop/conversation.py` owns the spoken conversation; `listening.py` the microphone,
-  `voice.py` transcription, and `speaking.py` the voice. QML only presses and releases.
+  `voice.py` transcription, `speaking.py` playback and this PC's voice, and `providers/speech.py`
+  Gemini's voice. QML only presses and releases.
 - `api/cloud.py` owns the deployable stateless chat proxy.
 
 Keep these ownership lines intact. In particular, do not place database, provider, or

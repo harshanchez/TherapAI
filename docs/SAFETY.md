@@ -29,10 +29,15 @@ TherapAI is an English-only, 18+ emotional-wellness companion. It may help a use
   window, or stays quiet for two minutes. The screen shows whenever it is on.
 - Between messages the microphone may stay paused for up to two minutes. A paused microphone delivers no
   sound to the app. Leaving the Talk screen or minimising closes it.
+- With a Gemini voice, each reply that is read aloud is sent to Google to be spoken, after it passed
+  the safety checks. Support messages are always spoken on this PC, so they do not depend on the
+  internet, and offline chat sends nothing. What the person said is never sent as sound.
 - The spoken voice is computer-made, and Settings says so. It must not be used to imitate a real person.
 - The optional list of personal names and words is saved without encryption, which Settings states, and is
   removed with the rest of the data.
 - The resulting user message is retained as encrypted local chat history; raw voice transcripts are not stored separately.
+- MediaPipe, the face-finding library, tries to send Google reports about its own use (Google says
+  not pictures). TherapAI blocks them, and keeps face reading off if it cannot.
 - Cloud sync is not enabled. During local prototype testing, a connected Gemini model receives only
   the current chat input, bounded recent conversation history (the newest 40 messages of the open
   chat, which can come from earlier days), how long ago the last message was, fitting memory notes and quotes, the latest check-in, and one fresh,

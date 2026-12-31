@@ -90,7 +90,7 @@ def talk(saved_settings: QSettings, monkeypatch: pytest.MonkeyPatch) -> Iterator
     monkeypatch.setattr(module, "TAIL_MILLISECONDS", 10)
     voice = VoiceConversation(saved_settings)
     ready = Talk(voice)
-    monkeypatch.setattr(voice._speaker, "say", lambda text, _voice: ready.said.append(text))
+    monkeypatch.setattr(voice._speaker, "say", lambda text, *_: ready.said.append(text))
     yield ready
     voice.close()
 
@@ -287,3 +287,61 @@ def test_leaving_also_closes_a_paused_microphone(
     assert not closed
     talk.voice.leave()
     assert closed
+
+
+class FakeGemini:
+    resting = False
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, str]] = []
+
+    def speak(self, text: str, voice: str) -> Iterator[bytes]:
+        self.asked.append((text, voice))
+        return iter(())
+
+
+@pytest.fixture
+def chosen(talk: Talk, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether Gemini was asked to speak, for each thing said."""
+
+    used: list[bool] = []
+    monkeypatch.setattr(
+        talk.voice._speaker, "say", lambda _text, _voice, gemini: used.append(gemini is not None)
+    )
+    return used
+
+
+def spoken_reply(talk: Talk, on_this_pc: bool = False) -> None:
+    talk.voice._speak_next = True
+    talk.voice.reply("That sounds hard.", on_this_pc)
+
+
+def test_gemini_speaks_replies_but_never_support_messages(talk: Talk, chosen: list[bool]) -> None:
+    spoken_reply(talk)  # Without a key.
+    talk.voice.use_gemini(FakeGemini())  # type: ignore[arg-type]
+    spoken_reply(talk)
+    spoken_reply(talk, on_this_pc=True)
+    talk.voice.use_gemini(None)  # Offline chat.
+    spoken_reply(talk)
+    assert chosen == [False, True, False, False]
+
+
+def test_the_choice_between_gemini_and_this_pc_is_remembered(
+    talk: Talk, chosen: list[bool], saved_settings: QSettings
+) -> None:
+    talk.voice.use_gemini(FakeGemini())  # type: ignore[arg-type]
+    talk.voice.set_gemini_voice(2)
+    talk.voice.set_from_gemini(False)
+    assert chosen == [True, False]
+    again = VoiceConversation(saved_settings)
+    again.use_gemini(FakeGemini())  # type: ignore[arg-type]
+    assert again.property("from_gemini") is False
+    assert again.property("gemini_voice") == 2
+    again.close()
+
+
+def test_a_change_of_voice_is_explained(talk: Talk) -> None:
+    spoken_reply(talk)
+    talk.voice._speaker.switched.emit("Gemini's voice did not answer.")
+    assert talk.voice.property("status") == "Gemini's voice did not answer."
+    assert talk.state == "speaking"

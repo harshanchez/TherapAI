@@ -40,7 +40,7 @@ def no_models_or_sound(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never download a model, open the microphone, or play a sound during a test."""
     from PySide6.QtMultimedia import QAudioDevice
 
-    from therapai.desktop import listening, models, speaking
+    from therapai.desktop import controller, listening, models, speaking
 
     def missing(_model: object, _name: str) -> Path:
         raise OSError("Models are not used in tests.")
@@ -48,6 +48,7 @@ def no_models_or_sound(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(models, "model_file", missing)
     monkeypatch.setattr(listening, "microphone", QAudioDevice)
     monkeypatch.setattr(speaking, "speakers", QAudioDevice)
+    monkeypatch.setattr(controller, "gemini_voice_from_secrets", lambda: None)
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -10,12 +10,14 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 
 from therapai.application.service import TherapAIService
+from therapai.desktop import controller as controller_module
 from therapai.desktop.camera import SharedCameraView
 from therapai.desktop.controller import DesktopController
 from therapai.desktop.emotion import EMOTIEFF_MODEL_VERSION, EmotionAnalyzer
 from therapai.desktop.messages import MessageListModel
 from therapai.persistence.sqlite import SQLiteRepository
 from therapai.providers.chat import DeterministicWellbeingResponder
+from therapai.providers.speech import GeminiVoice
 from therapai.security.encryption import TextCipher
 
 
@@ -34,7 +36,7 @@ def test_only_replies_to_spoken_messages_are_read_aloud(
 ) -> None:
     controller, service = make_controller(tmp_path)
     spoken: list[str] = []
-    monkeypatch.setattr(controller._voice._speaker, "say", lambda text, _voice: spoken.append(text))
+    monkeypatch.setattr(controller._voice._speaker, "say", lambda text, *_: spoken.append(text))
 
     controller._apply_chat_result("A reply to typing.", "", False)
     controller._voice._speak_next = True
@@ -818,5 +820,30 @@ def test_lost_camera_view_is_reported_instead_of_waiting_forever(
     monkeypatch.setattr(controller, "_video_sink_is_usable", lambda: False)
     controller.retry_camera()
     assert "could not be shown" in controller._camera_status
+    controller.close()
+    service.close()
+
+
+def test_support_messages_and_offline_chat_never_use_geminis_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, service = make_controller(tmp_path)
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        controller._voice, "reply", lambda _text, on_this_pc=False: calls.append(on_this_pc)
+    )
+    controller._apply_chat_result("An ordinary reply.", "", False)
+    controller._apply_chat_result("Please contact local emergency help.", "", True)
+    assert calls == [False, True]
+
+    monkeypatch.setenv("THERAPAI_SECRETS_FILE", str(tmp_path / "none.env"))
+    monkeypatch.setattr(controller_module, "gemini_voice_from_secrets", lambda: GeminiVoice("key"))
+    monkeypatch.setattr(
+        controller_module, "local_chat_provider", lambda: (DeterministicWellbeingResponder(), "Offline")
+    )
+    controller.reload_chat_secrets()
+    assert controller._voice.property("gemini_available") is True
+    controller.use_local_mode()
+    assert controller._voice.property("gemini_available") is False
     controller.close()
     service.close()

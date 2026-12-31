@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
 import pytest
 from PySide6.QtCore import QCoreApplication
 
-from therapai.desktop.speaking import LONGEST_PIECE, Speaker, sentences, speakable
+from therapai.desktop.speaking import (
+    LONGEST_PIECE,
+    VOICE_RATE,
+    Speaker,
+    even_pieces,
+    sentences,
+    speakable,
+)
+from therapai.providers.speech import SPEECH_RATE, VoiceUnavailable
 
 
 @pytest.mark.parametrize(
@@ -114,3 +123,101 @@ def test_a_reply_with_nothing_to_say_finishes_at_once() -> None:
     speaker.say("🌿")
     assert done
     speaker.close()
+
+
+def spoken_tone(seconds: float = 1.0) -> bytes:
+    moments = np.arange(int(seconds * SPEECH_RATE)) / SPEECH_RATE
+    return (np.sin(2 * np.pi * 440 * moments) * 16_384).astype("<i2").tobytes()
+
+
+@pytest.mark.parametrize("size", [777, 2_400, 48_000])
+def test_gemini_sound_is_joined_without_clicks_or_gaps(size: int) -> None:
+    sound = spoken_tone()
+    pieces = list(even_pieces(sound[at : at + size] for at in range(0, len(sound), size)))
+    whole = np.concatenate(pieces)
+    expected = 0.5 * np.sin(2 * np.pi * 440 * np.arange(len(whole)) / VOICE_RATE)
+    assert abs(len(whole) - VOICE_RATE) <= 2
+    assert np.abs(whole - expected)[100:-100].max() < 0.002
+    # The player reads loudness in steps of a twentieth of a second.
+    assert all(len(piece) % (VOICE_RATE // 20) == 0 for piece in pieces[:-1])
+
+
+class Playing:
+    """A speaker whose sound is collected instead of played."""
+
+    def __init__(self) -> None:
+        self.speaker, self.maker = Speaker(), FakeMaker()
+        self.speaker._maker = self.maker  # type: ignore[assignment]
+        self.pieces: list[tuple[int, bool]] = []
+        self.problems: list[str] = []
+        self.switches: list[str] = []
+        self.speaker._made.disconnect()
+        self.speaker._made.connect(
+            lambda _round, samples, _rate, last: self.pieces.append((len(samples), last))
+        )
+        self.speaker.failed.connect(self.problems.append)
+        self.speaker.switched.connect(self.switches.append)
+
+
+@pytest.fixture
+def playing() -> Iterator[Playing]:
+    ready = Playing()
+    yield ready
+    ready.speaker.close()
+
+
+def test_gemini_speaks_the_whole_reply_in_one_request(playing: Playing) -> None:
+    asked: list[str] = []
+
+    def gemini(text: str) -> Iterator[bytes]:
+        asked.append(text)
+        yield spoken_tone()
+
+    playing.speaker.say("**One.** Two.\nThree.", 0, gemini)
+    settle()
+    assert asked == ["One. Two. Three."]
+    assert not playing.maker.made
+    assert [last for _, last in playing.pieces] == [False] * (len(playing.pieces) - 1) + [True]
+
+
+def test_this_pc_speaks_when_gemini_cannot(playing: Playing) -> None:
+    def gemini(_text: str) -> Iterator[bytes]:
+        yield spoken_tone(0.1)  # Too little to have been heard.
+        raise VoiceUnavailable("Gemini's voice did not answer.")
+
+    playing.speaker.say("One. Two.", 3, gemini)
+    settle()
+    assert playing.maker.made == [("One.", 3), ("Two.", 3)]
+    assert playing.switches == ["Gemini's voice did not answer. This PC's voice is speaking instead."]
+    assert not playing.problems
+
+
+def test_a_voice_lost_halfway_does_not_start_over(playing: Playing) -> None:
+    def gemini(_text: str) -> Iterator[bytes]:
+        yield spoken_tone(2)
+        raise VoiceUnavailable("Gemini's voice did not answer.")
+
+    playing.speaker.say("One. Two.", 0, gemini)
+    settle()
+    assert playing.pieces
+    assert not playing.maker.made
+    assert playing.problems == ["The reply could not be read aloud. It is on screen."]
+
+
+def test_interrupting_gemini_closes_the_request(playing: Playing) -> None:
+    closed: list[bool] = []
+
+    def gemini(_text: str) -> Iterator[bytes]:
+        try:
+            while True:
+                time.sleep(0.01)
+                yield spoken_tone(0.2)
+        finally:
+            closed.append(True)
+
+    playing.speaker.say("One.", 0, gemini)
+    settle(60)
+    playing.speaker.stop()
+    settle(100)
+    assert closed
+    assert not playing.problems

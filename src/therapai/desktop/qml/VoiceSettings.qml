@@ -25,7 +25,26 @@ SettingsCard {
 
     AppText { Layout.topMargin: 6; text: "TherapAI's voice" }
     SegmentedChoice {
+        objectName: "voiceSource"
+        visible: card.voice.gemini_available
+        label: "Voice made by"
+        choices: ["Gemini", "This PC"]
+        current: card.voice.from_gemini ? 0 : 1
+        onChosen: index => card.voice.set_from_gemini(index === 0)
+    }
+    SegmentedChoice {
+        objectName: "geminiVoiceChoice"
+        visible: card.voice.from_gemini
+        Layout.fillWidth: true
+        label: "Gemini voice"
+        stretch: true
+        choices: card.voice.gemini_voices
+        current: card.voice.gemini_voice
+        onChosen: index => card.voice.set_gemini_voice(index)
+    }
+    SegmentedChoice {
         objectName: "voiceChoice"
+        visible: !card.voice.from_gemini
         Layout.fillWidth: true
         label: "Voice"
         stretch: true
@@ -33,7 +52,12 @@ SettingsCard {
         current: card.voice.voice
         onChosen: index => card.voice.set_voice(index)
     }
-    AppText { quiet: true; text: "Choose one to hear it. These are computer voices, made on this PC." }
+    AppText {
+        quiet: true
+        text: card.voice.from_gemini
+              ? "Choose one to hear it. These are computer voices. Each reply that is read aloud is sent to Google to be spoken. This PC's voice reads support messages, and takes over when Gemini's cannot answer."
+              : "Choose one to hear it. These are computer voices, made on this PC."
+    }
 
     AppText { Layout.topMargin: 6; text: "Names and words you use" }
     AppTextArea {

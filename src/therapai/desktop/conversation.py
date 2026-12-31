@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 from typing import Any
@@ -12,6 +13,7 @@ from PySide6.QtCore import Property, QObject, QSettings, QTimer, Signal, Slot
 from therapai.desktop.listening import Listener, TurnDetector
 from therapai.desktop.speaking import VOICES, Speaker
 from therapai.desktop.voice import SAMPLE_RATE, LocalTranscriber, personal_words
+from therapai.providers.speech import GEMINI_VOICES, GeminiVoice
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,10 @@ class VoiceConversation(QObject):
         self._settings = settings
         self._automatic = bool(settings.value("voice/automatic", False, type=bool))
         self._voice = min(max(int(str(settings.value("voice/voice", 0))), 0), len(VOICES) - 1)
+        self._gemini: GeminiVoice | None = None
+        self._from_gemini = bool(settings.value("voice/from_gemini", True, type=bool))
+        saved = int(str(settings.value("voice/gemini_voice", 0)))
+        self._gemini_voice = min(max(saved, 0), len(GEMINI_VOICES) - 1)
         self._words = str(settings.value("voice/words", "") or "")
         self._state = "idle"
         self._message = ""
@@ -69,6 +75,7 @@ class VoiceConversation(QObject):
         self._speaker.level_changed.connect(self._set_level)
         self._speaker.finished.connect(self._after_reply)
         self._speaker.failed.connect(self._on_silent_reply)
+        self._speaker.switched.connect(self._on_other_voice)
         self._understood.connect(self._on_understood)
         self._not_understood.connect(self._on_not_understood)
         self._prepared.connect(self._on_prepared)
@@ -150,17 +157,19 @@ class VoiceConversation(QObject):
         self._listener.stop()
         if self._session or self._speak_next:
             self._speak_next = True
-            self._speaker.prepare()
+            self._prepare_voice()
             self._set_state("waiting")
         else:
             self._set_state("idle")
 
-    def reply(self, text: str) -> None:
+    def reply(self, text: str, on_this_pc: bool = False) -> None:
+        """Read a reply aloud. Support messages are always spoken on this PC, so never delayed."""
+
         if not self._speak_next:
             return
         self._speak_next = False
         self._set_state("speaking")
-        self._speaker.say(text, self._voice)
+        self._speaker.say(text, self._voice, None if on_this_pc else self._gemini_speech())
 
     def no_reply(self) -> None:
         if self._speak_next:
@@ -290,13 +299,27 @@ class VoiceConversation(QObject):
         self._message = message
         self.changed.emit()
 
+    def _on_other_voice(self, message: str) -> None:
+        self._message = message
+        self.changed.emit()
+
+    def _gemini_speech(self) -> Callable[[str], Iterator[bytes]] | None:
+        gemini, name = self._gemini, GEMINI_VOICES[self._gemini_voice][1]
+        if gemini is None or not self._from_gemini:
+            return None
+        return lambda text: gemini.speak(text, name)
+
+    def _prepare_voice(self) -> None:
+        gemini_speaks = self._from_gemini and self._gemini is not None and not self._gemini.resting
+        self._speaker.prepare(own_voice=not gemini_speaks)
+
     def _load_ahead(self) -> None:
         """Load the models while the person is still talking."""
 
         self.started.emit()
         words = bool(personal_words(self._words))
         self._executor.submit(self._load_transcriber, words)
-        self._speaker.prepare()
+        self._prepare_voice()
 
     def _load_transcriber(self, words: bool) -> None:
         try:
@@ -379,15 +402,52 @@ class VoiceConversation(QObject):
 
     @Slot(int)
     def set_voice(self, voice: int) -> None:
-        """Choose a voice and play a sentence in it."""
+        """Choose this PC's voice and play a sentence in it."""
 
-        if not 0 <= voice < len(VOICES):
-            return
+        if 0 <= voice < len(VOICES):
+            self._voice = voice
+            self._settings.setValue("voice/voice", voice)
+            self._play_sample()
+
+    @Property(list, constant=True)
+    def gemini_voices(self) -> list[str]:
+        return [name for name, _ in GEMINI_VOICES]
+
+    @Property(int, notify=changed)
+    def gemini_voice(self) -> int:
+        return self._gemini_voice
+
+    @Slot(int)
+    def set_gemini_voice(self, voice: int) -> None:
+        if 0 <= voice < len(GEMINI_VOICES):
+            self._gemini_voice = voice
+            self._settings.setValue("voice/gemini_voice", voice)
+            self._play_sample()
+
+    @Property(bool, notify=changed)
+    def gemini_available(self) -> bool:
+        """False without a key and in offline chat, which sends nothing."""
+
+        return self._gemini is not None
+
+    @Property(bool, notify=changed)
+    def from_gemini(self) -> bool:
+        return self._from_gemini and self._gemini is not None
+
+    @Slot(bool)
+    def set_from_gemini(self, from_gemini: bool) -> None:
+        self._from_gemini = from_gemini
+        self._settings.setValue("voice/from_gemini", from_gemini)
+        self._play_sample()
+
+    def use_gemini(self, gemini: GeminiVoice | None) -> None:
+        self._gemini = gemini
+        self.changed.emit()
+
+    def _play_sample(self) -> None:
         self.end()
-        self._voice = voice
-        self._settings.setValue("voice/voice", voice)
         self._set_state("speaking")
-        self._speaker.say(PREVIEW, voice)
+        self._speaker.say(PREVIEW, self._voice, self._gemini_speech())
 
     @Property(str, notify=changed)
     def words(self) -> str:

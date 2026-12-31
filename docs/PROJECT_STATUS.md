@@ -38,7 +38,13 @@ Last code audit: 31 December 2026.
 - Speech is turned into words on this PC by NVIDIA Parakeet v2. On public recordings it got
   11.0% of words wrong in Indian English and 16.1% in other accents; the previous Whisper
   `tiny.en` got 22.9% and 30.1%. A personal list of names and words, set in Settings, guides it.
-- Replies are spoken by a local neural voice, Supertonic 3, with five female voices to choose
+- Spoken replies use a Gemini voice (`gemini-3.8-flash-tts`: Warm, Soft or Gentle) when a key is
+  saved, one request per reply, after the reply passed output screening. In a test on 31 December
+  2026 sound began 1.0 to 1.4 seconds after the reply (3.6 for the first), without gaps.
+- This PC's voice speaks in offline chat, for support messages, when chosen in Settings, and when
+  Gemini's voice fails or reaches a limit. The app then says so, and tries Gemini again later. If
+  Gemini's voice stops partway, the reply stays on screen and is not started again.
+- This PC's voice is a local neural voice, Supertonic 3, with five female voices to choose
   from. Phone and emergency numbers are read digit by digit.
 - Voice recordings exist only in memory. The voice models are unloaded after five idle minutes.
 - MediaPipe geometry and quality measurements, EmotiEff EfficientNet-B2 ONNX expression
@@ -61,6 +67,9 @@ Last code audit: 31 December 2026.
   floats in front of a dusk valley drawn in depth layers that shift with the pointer. The camera
   view itself stays flat and still, and nothing moves while nothing is happening. Without a
   graphics card, plain versions of the orb and the frosted panels are drawn instead.
+- MediaPipe's usage reports to Google are blocked inside the app. In a 200-second run on
+  31 December 2026 every report failed, face reading worked, and the process opened no connection.
+  If the block cannot be applied, face reading does not start. Versions before this sent them.
 - The camera picture is shown as in a mirror. Expression analysis still gets the unturned picture.
 - Prototype mood graph at the top of the Talk screen: two lines (low to good, quiet to
   lively) with a moving dot. It combines the expression, the tone of a voice message
@@ -101,6 +110,11 @@ Last code audit: 31 December 2026.
   validated-final, and error event protocol.
 
 ## Known issues
+
+- On the free tier, Gemini's voice allows 3 replies a minute, so the voice changes during a normal
+  conversation. A key with billing is needed. Its daily limit on either tier has not been measured.
+- This PC's voice sometimes misreads a word. In 50 test sentences with "bombed", two came out wrong,
+  and different ones each time, so respelling the word does not help.
 
 - Memory was tested on one invented person and 30 invented messages, not on real use. The search
   found the right note for 25 of 30 messages and the right quote for 24. Of 14 lines of small talk,
